@@ -1,0 +1,29 @@
+import { BUILTINS, type BuiltinSignature } from '../contracts'
+
+export const keywords = ['spell', 'fn', 'let', 'var', 'parallel', 'for', 'in', 'while', 'if', 'else', 'break', 'return']
+export const forms = [
+  ['mana_limit', 'mana_limit(amount: Int)', '声明法力上限，必须使用正整数字面量。', 'mana_limit(${1:4096});'],
+  ['wait_ticks', 'wait_ticks(ticks: Int)', '挂起当前任务。60 个模拟步等于一秒。', 'wait_ticks(${1:1});'],
+  ['on_collision', 'on_collision(entity: Entity, |e| { … })', '订阅碰撞事件。回调在后续模拟步内执行。', 'on_collision(${1:entity}, |e| {\n\t$0\n});'],
+  ['unsubscribe', 'unsubscribe(entity: Entity)', '取消该实体的碰撞订阅。', 'unsubscribe(${1:entity});'],
+  ['release', 'release(Impulse, event: CollisionEvent)', '对碰撞中可控的另一物体施加法向冲量。', 'release(Impulse, ${1:e});'],
+  ['len', 'len(array: Array<T>) -> Int', '读取数组长度。', 'len(${1:array})'],
+  ['push', 'push(array: Array<T>, value: T)', '在数组末尾追加一个元素。', 'push(${1:array}, ${2:value});'],
+] as const
+
+export const snippets = [
+  ['spell', '法术入口', 'spell ${1:MySpell}(target: Entity) {\n\tmana_limit(${2:2048});\n\t$0\n}'],
+  ['fn', '函数', 'fn ${1:name}(${2:x}: ${3:Float}) -> ${3:Float} {\n\treturn ${2:x};\n}'],
+  ['for', '区间循环', 'for ${1:i} in ${2:0}..${3:10} {\n\t$0\n}'],
+  ['parallel', '并行任务', 'parallel for ${1:i} in 0..${2:8} {\n\t$0\n}'],
+  ['while', '条件循环', 'while ${1:true} {\n\t$0\n}'],
+  ['if', '条件判断', 'if ${1:condition} {\n\t$0\n}'],
+] as const
+
+export function signature(s: BuiltinSignature) {
+  return s.name + '(' + s.params.map(p => p.name + ': ' + p.type).join(', ') + ')' + (s.result === 'Void' ? '' : ' -> ' + s.result)
+}
+export function builtinHint(s: BuiltinSignature) {
+  return s.description + (s.kind === 'host' ? '  ' + s.mana + ' MP · ' + s.gas + ' Gas 起' : '')
+}
+export const operations = Array.from(new Set(BUILTINS.map(s => s.name).concat(forms.map(f => f[0]))))

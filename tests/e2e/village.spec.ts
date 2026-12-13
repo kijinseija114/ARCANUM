@@ -1,0 +1,396 @@
+import AxeBuilder from '@axe-core/playwright'
+import { test, expect, type Page } from '@playwright/test'
+
+const errors = new WeakMap<Page, string[]>()
+const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
+const hud = (page: Page) => page.getByTestId('village-hud')
+const goal = (page: Page) => page.getByTestId('journey-goal')
+const key = (page: Page, k: string) => page.keyboard.press(k)
+
+function monitor(page: Page) {
+  const issues: string[] = []
+  errors.set(page, issues)
+  page.on('pageerror', e => issues.push(e.message))
+  page.on('console', msg => { if (msg.type() === 'error') issues.push(msg.text()) })
+  page.on('request', req => {
+    if (req.url().startsWith('http') && !/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/)/.test(req.url())) {
+      issues.push('Unexpected external request to ' + new URL(req.url()).origin)
+    }
+  })
+  return issues
+}
+test.beforeEach(({ page }) => { monitor(page) })
+test.afterEach(({ page }) => { expect(errors.get(page)).toEqual([]) })
+
+async function ready(page: Page) {
+  await expect(hud(page)).toBeVisible({ timeout: 30000 })
+  await expect(page.locator('.v-world')).toBeVisible()
+  await expect(page.locator('.v-world')).toBeFocused()
+}
+async function direct(page: Page) {
+  await page.goto('/#village')
+  await ready(page)
+  await expect(page.locator('.monaco-editor')).toHaveCount(0)
+}
+async function chapter(page: Page, title: string, id: string) {
+  await key(page, 'm')
+  await page.getByTitle('进入' + title, { exact: true }).click()
+  await expect(hud(page)).toHaveAttribute('data-chapter', id)
+}
+function waitNumber(page: Page, field: string, value: number, less = false) {
+  return page.waitForFunction(({ field, value, less }) => {
+    const n = Number(document.querySelector<HTMLElement>('[data-testid="village-hud"]')?.dataset[field])
+    return less ? n <= value : n >= value
+  }, { field, value, less }, { timeout: 14000 })
+}
+
+test('从村庄直接进入，鼠标点灯后用法杖完成第一关，风灯只接受移动施法', async ({ page }) => {
+  await direct(page)
+  await expect(goal(page)).toHaveText('0 / 3')
+  await page.mouse.click(406, 397)
+  await expect(goal(page)).toHaveText('1 / 3')
+  for (const count of [2, 3]) {
+    await key(page, 'Space')
+    await expect(goal(page)).toHaveText(count + ' / 3')
+  }
+  await page.getByRole('button', { name: /下一关.*踏风而行/ }).click()
+  await expect(hud(page)).toHaveAttribute('data-chapter', 'wind')
+  await key(page, 'Space')
+  await expect(page.getByText('风灯需要在移动中从法杖施法。')).toBeVisible()
+  await expect(goal(page)).toHaveText('0 / 2')
+  for (const [i, code] of ['d', 'a'].entries()) {
+    await page.keyboard.down(code)
+    await waitNumber(page, 'speed', 1)
+    await key(page, 'Space')
+    await expect(goal(page)).toHaveText((i + 1) + ' / 2')
+    await page.keyboard.up(code)
+  }
+  await expect(page.getByRole('button', { name: /下一关.*双生花庭/ })).toBeVisible()
+  await key(page, 'm')
+  for (const name of ['点亮星灯', '踏风而行']) await expect(page.getByTitle('进入' + name)).toContainText('已完成')
+  await page.reload()
+  await ready(page)
+  await key(page, 'm')
+  await expect(page.getByTitle('进入踏风而行')).toContainText('已完成')
+})
+
+test('布阵预览与取消、双阵驻留、角色移动、暂停冻结和清场', async ({ page }) => {
+  await direct(page)
+  await chapter(page, '双生花庭', 'twins')
+  await expect(hud(page)).toHaveAttribute('data-slot', '3')
+  await key(page, 'e')
+  await expect(hud(page)).toHaveAttribute('data-mode', 'ground')
+  await key(page, 'Escape')
+  await expect(hud(page)).toHaveAttribute('data-mode', 'staff')
+  await expect(hud(page)).toHaveAttribute('data-circles', '')
+  await key(page, 'e')
+  // Click near the left gold seal in the default third-person view.
+  await page.mouse.click(364, 512)
+  await expect(hud(page)).toHaveAttribute('data-circles', '-4.40,-0.65')
+  await page.keyboard.down('w')
+  await waitNumber(page, 'z', 3.84, true)
+  await page.keyboard.up('w')
+  await expect(hud(page)).toHaveAttribute('data-circles', '-4.40,-0.65')
+  await key(page, 'e')
+  await key(page, 'e')
+  await expect(hud(page)).toHaveAttribute('data-circles', '-4.40,-0.65 4.40,-0.65')
+  await waitNumber(page, 'entities', 60)
+  await expect(page.getByRole('button', { name: /下一关.*巡星之路/ })).toBeVisible()
+  await key(page, 'Escape')
+  const paused = await hud(page).getAttribute('data-tick')
+  await expect(page.getByRole('dialog')).toHaveAccessibleName('旅途暂停')
+  await page.keyboard.down('w')
+  await page.waitForTimeout(350)
+  await page.keyboard.up('w')
+  await expect(hud(page)).toHaveAttribute('data-tick', paused!)
+  await button(page, '继续旅途').click()
+  await key(page, 'x')
+  await expect(hud(page)).toHaveAttribute('data-circles', '')
+  await waitNumber(page, 'entities', 0, true)
+  await expect(page.getByTestId('v-mana')).not.toHaveText('65,536')
+  await key(page, 'r')
+  await expect(page.getByTestId('v-mana')).toHaveText('65,536')
+  await expect(goal(page)).toHaveText('0 / 2')
+})
+
+test('携星穿过三座星门并在祭台上完成高消耗天穹', async ({ page }) => {
+  await direct(page)
+  await chapter(page, '巡星之路', 'pilgrim')
+  await expect(hud(page)).toHaveAttribute('data-slot', '2')
+  await page.keyboard.down('Shift')
+  await page.keyboard.down('w')
+  await key(page, '1')
+  await key(page, '2')
+  await key(page, 'Space')
+  await waitNumber(page, 'z', -.08, true)
+  await page.keyboard.down('a')
+  await waitNumber(page, 'z', -6.13, true)
+  await page.keyboard.up('w')
+  await waitNumber(page, 'x', -12.07, true)
+  await page.keyboard.up('a')
+  await page.keyboard.up('Shift')
+  await expect(goal(page)).toHaveText('3 / 3')
+  await page.getByRole('button', { name: /下一关.*日月大祭/ }).click()
+  await expect(hud(page)).toHaveAttribute('data-slot', '5')
+  await key(page, 'e')
+  await key(page, 'e')
+  await expect(hud(page)).toHaveAttribute('data-circles', '0.00,-2.70')
+  await waitNumber(page, 'entities', 108)
+  await expect(goal(page)).toContainText('90 / 90 星')
+  await expect(page.getByRole('button', { name: /挑战完成.*星海合奏/ })).toBeVisible()
+  await expect(page.getByTestId('v-cost')).toContainText('30,774 MP')
+  await expect(hud(page)).toHaveAttribute('data-active', '0')
+  await page.getByRole('button', { name: /挑战完成.*星海合奏/ }).click()
+  await expect(hud(page)).toHaveAttribute('data-chapter', 'duet')
+  await key(page, 'e')
+  await key(page, 'e')
+  await key(page, 'Space')
+  await waitNumber(page, 'entities', 216)
+  await expect(goal(page)).toContainText('50,000 MP')
+  await page.getByRole('button', { name: /挑战完成.*自由漫游/ }).click()
+  await expect(hud(page)).toHaveAttribute('data-chapter', 'free')
+  await key(page, '4')
+  await key(page, 'q')
+  await expect(hud(page)).toHaveAttribute('data-circles', '0.00,6.00')
+  await waitNumber(page, 'entities', 10)
+})
+
+test('能在离开落点后唤醒两座待机地阵，更换法术不会打断移动', async ({ page }) => {
+  await direct(page)
+  await chapter(page, '双生花庭', 'twins')
+  await key(page, 'e')
+  await page.getByRole('button', { name: /留阵/ }).click()
+  await expect(hud(page)).toHaveAttribute('data-prepared', '1')
+  await key(page, 'e')
+  await key(page, 'f')
+  await expect(hud(page)).toHaveAttribute('data-prepared', '2')
+  await page.keyboard.down('s')
+  await waitNumber(page, 'z', 7)
+  await key(page, '1')
+  await waitNumber(page, 'z', 9)
+  await page.keyboard.up('s')
+  await expect(hud(page)).toHaveAttribute('data-circles', '-4.40,-0.65 4.40,-0.65')
+  await expect(hud(page)).toHaveAttribute('data-entities', '0')
+  await expect(page.getByTestId('v-mana')).toHaveText('65,536')
+  await page.getByRole('button', { name: /启阵 ×2/ }).click()
+  await expect(hud(page)).toHaveAttribute('data-prepared', '0')
+  await waitNumber(page, 'entities', 60)
+  await expect(page.getByRole('button', { name: /下一关.*巡星之路/ })).toBeVisible()
+})
+
+test('工坊往返可带上未保存源码、独立图与村庄示例，编译失败仅停用第六格', async ({ page }) => {
+  test.setTimeout(100000)
+  await direct(page)
+  await key(page, 'b')
+  await button(page, '在工坊编辑星芒').click()
+  const entry = button(page, '进入星栖村')
+  await expect(page.locator('.filename')).toContainText('Starflare', { timeout: 30000 })
+  const editor = page.locator('.monaco-editor .overflow-guard').first()
+  await expect(editor).toBeVisible({ timeout: 30000 })
+  const type = async (source: string) => {
+    await editor.click({ position: { x: 98, y: 30 } })
+    await key(page, 'Control+a')
+    await page.locator('.monaco-editor textarea.inputarea').first().evaluate((node, text) => {
+      const data = new DataTransfer()
+      data.setData('text/plain', text)
+      node.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }))
+    }, source)
+    await expect(page.locator('.filename i')).toBeVisible()
+  }
+  await type('spell RoamingStar() { mana_limit(8192); let s = summon(Light, cast_origin()); wait_ticks(110); destroy(s); }')
+  await entry.click()
+  await ready(page)
+  await expect(hud(page)).toHaveAttribute('data-slot', '6')
+  await expect(page.locator('.v-equipped')).toContainText('RoamingStar')
+  await key(page, 'Space')
+  await waitNumber(page, 'entities', 1)
+  await button(page, '返回工坊').click()
+  await expect(page.locator('.filename i')).toBeVisible()
+  await expect(editor).toContainText('RoamingStar')
+  await type('spell Broken(')
+  await entry.click()
+  await ready(page)
+  await expect(button(page, '6 工坊法术')).toBeDisabled()
+  await expect(button(page, '1 星芒')).toBeEnabled()
+  await button(page, '返回工坊').click()
+  await expect(editor).toContainText('Broken')
+  await button(page, '法术库').click()
+  await button(page, '村庄法术').click()
+  await page.getByRole('button', { name: /日月天穹.*CelestialOrrery/ }).click()
+  await expect(page.locator('.filename')).toContainText('CelestialOrrery')
+  await button(page, '常量').click()
+  const value = page.getByLabel('常量值')
+  const old = await value.inputValue()
+  const replacement = Number.isInteger(Number(old)) ? '2' : '0.3'
+  await value.fill(replacement)
+  await button(page, '应用并编译').click()
+  await expect(page.locator('.graph-mode')).toContainText('返回源码')
+  await entry.click()
+  await ready(page)
+  await expect(hud(page)).toHaveAttribute('data-slot', '6')
+  await expect(page.locator('.v-equipped')).toContainText('CelestialOrrery')
+  await button(page, '返回工坊').click()
+  await expect(page.locator('.graph-mode')).toContainText('返回源码')
+  await button(page, '常量').click()
+  await expect(page.getByLabel('常量值')).toHaveValue(replacement)
+})
+
+test('鼠标环视与缩放不会误施法，操作菜单适配窄屏并支持键盘', async ({ page }) => {
+  await direct(page)
+  await page.mouse.move(505, 540)
+  await page.mouse.down()
+  await page.mouse.move(720, 410, { steps: 6 })
+  await page.mouse.up()
+  await page.mouse.wheel(0, 240)
+  await key(page, 'c')
+  await expect(hud(page)).toHaveAttribute('data-active', '0')
+  await expect(page.getByTestId('v-mana')).toHaveText('65,536')
+  await key(page, 'F2')
+  await expect(hud(page)).toBeHidden()
+  await key(page, 'Escape')
+  await expect(hud(page)).toBeVisible()
+  await button(page, '开启音效').click()
+  await button(page, '关闭音效').click()
+  for (const [width, height] of [[1920,1080], [1024,768], [780,560], [390,844], [320,568], [640,360]]) {
+    await page.setViewportSize({ width, height })
+    await expect.poll(() => page.locator('.v-hud button:visible').evaluateAll(nodes => nodes.every(n => {
+      const r = n.getBoundingClientRect()
+      return r.left >= -1 && r.right <= innerWidth + 1 && r.top >= -1 && r.bottom <= innerHeight + 1
+    }))).toBe(true)
+  }
+  await page.setViewportSize({ width: 390, height: 844 })
+  await key(page, 'h')
+  await expect(page.getByRole('dialog')).toHaveAccessibleName('旅行手册')
+  await key(page, 'Escape')
+  await key(page, 'b')
+  await page.getByTitle('装备日月天穹').click()
+  await expect(hud(page)).toHaveAttribute('data-slot', '5')
+  await key(page, 'm')
+  await expect(page.getByTitle('进入自由漫游')).toBeVisible()
+  await key(page, 'Escape')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+})
+
+test('触屏摇杆、点按法杖和双触点移动布阵', async ({ browser, baseURL }) => {
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, baseURL })
+  const page = await ctx.newPage()
+  const issues = monitor(page)
+  try {
+    await direct(page)
+    const stick = await page.locator('.v-joystick').boundingBox()
+    const x = stick!.x + stick!.width / 2, y = stick!.y + stick!.height / 2
+    const touch = await ctx.newCDPSession(page)
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 1 }] })
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y - 35, id: 1 }] })
+    await waitNumber(page, 'z', 5.5, true)
+    const wand = await button(page, '法杖施法 空格').boundingBox()
+    const move = { x, y: y - 35, id: 1 }
+    const tap = { x: wand!.x + 29, y: wand!.y + 29, id: 2 }
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [move, tap] })
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [tap] })
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await expect(hud(page)).not.toHaveAttribute('data-z', '6.000')
+    await expect(goal(page)).toHaveText('1 / 3')
+    const tapWhileMoving = async (name: string) => {
+      const box = await button(page, name).boundingBox()
+      const finger = { x: box!.x + box!.width / 2, y: box!.y + box!.height / 2, id: 2 }
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [move, finger] })
+      // CDP ends the specified contact. The first finger still holds the stick.
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [finger] })
+    }
+    move.y = y + 25
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 1 }] })
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [move] })
+    await waitNumber(page, 'speed', 2)
+    await tapWhileMoving('3 星花庭')
+    await expect(hud(page)).toHaveAttribute('data-slot', '3')
+    await tapWhileMoving('地面布阵 E')
+    await expect(hud(page)).toHaveAttribute('data-mode', 'ground')
+    await tapWhileMoving('确认 E')
+    await expect(hud(page)).not.toHaveAttribute('data-circles', '')
+    const site = await hud(page).getAttribute('data-circles')
+    const startZ = Number(await hud(page).getAttribute('data-z'))
+    await waitNumber(page, 'z', startZ + .75)
+    expect(await hud(page).getAttribute('data-circles')).toBe(site)
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    expect(issues).toEqual([])
+  } finally { await ctx.close() }
+})
+
+test('村庄、旅途关卡和法术书的可访问性检查', async ({ page }) => {
+  await direct(page)
+  for (const code of ['', 'm', 'b']) {
+    if (code) await key(page, code)
+    const audit = await new AxeBuilder({ page }).withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa']).analyze()
+    expect(audit.violations.map(v => [v.id, v.nodes.map(n => [n.target, n.failureSummary])])).toEqual([])
+    if (code) await key(page, 'Escape')
+  }
+})
+
+test('首帧之前丢失图形连接时自动换画布，并保留进入村庄的法术', async ({ page }) => {
+  await page.addInitScript(() => {
+    const original = HTMLCanvasElement.prototype.getContext
+    const canvases = new Set<HTMLCanvasElement>()
+    Object.defineProperty(HTMLCanvasElement.prototype, 'getContext', {
+      configurable: true,
+      value(this: HTMLCanvasElement, ...args: unknown[]) {
+        const gl = Reflect.apply(original, this, args)
+        if (gl && args[0] === 'webgl2' && this.classList.contains('v-world') && !canvases.has(this)) {
+          canvases.add(this)
+          this.dataset.visit = String(canvases.size)
+          if (canvases.size === 1) setTimeout(() => gl.getExtension('WEBGL_lose_context').loseContext(), 0)
+        }
+        return gl
+      },
+    })
+  })
+  await page.goto('/')
+  await page.getByTestId('phase').waitFor({ timeout: 30000 })
+  await page.locator('input[type=file]').setInputFiles('docs/examples/LittleGuide.svg')
+  await expect(page.locator('.filename')).toContainText('LittleGuide.asm')
+  await button(page, '进入星栖村').click()
+  await ready(page)
+  await expect(page.locator('.v-world')).toHaveAttribute('data-visit', '2')
+  await expect(hud(page)).toHaveAttribute('data-slot', '6')
+  await expect(page.locator('.v-equipped')).toContainText('LittleGuide')
+  await key(page, 'Space')
+  await waitNumber(page, 'entities', 1)
+  await button(page, '返回工坊').click()
+  await expect(page.locator('.filename')).toContainText('LittleGuide.asm')
+  await expect.poll(() => page.locator('.stage canvas').evaluate(c => (c as HTMLCanvasElement).width)).toBeGreaterThan(1)
+})
+
+test('WebGL 暂时不可用时可重试进入，失败的启动不会遗留语言服务错误', async ({ page }) => {
+  await page.addInitScript(() => {
+    const original = HTMLCanvasElement.prototype.getContext
+    let denied = 5
+    Object.defineProperty(HTMLCanvasElement.prototype, 'getContext', {
+      configurable: true,
+      value(this: HTMLCanvasElement, ...args: unknown[]) {
+        if (args[0] === 'webgl2' && this.classList.contains('v-world') && denied-- > 0) return null
+        return Reflect.apply(original, this, args)
+      },
+    })
+  })
+  await page.goto('/#village')
+  await expect(page.getByText('未能进入星栖村')).toBeVisible()
+  await button(page, '重新载入').click()
+  await ready(page)
+  await key(page, 'Space')
+  await expect(goal(page)).toHaveText('1 / 3')
+
+  // Losing an existing context mid-cast is separate from creation failure.
+  await key(page, '5')
+  await key(page, 'q')
+  await waitNumber(page, 'entities', 18)
+  await page.locator('.v-world').evaluate(canvas => {
+    const gl = (canvas as HTMLCanvasElement).getContext('webgl2')!
+    gl.getExtension('WEBGL_lose_context')!.loseContext()
+  })
+  await expect(page.getByRole('alert')).toContainText('图形连接中断')
+  await button(page, '重新载入').click()
+  await ready(page)
+  await expect(goal(page)).toHaveText('0 / 3')
+  await key(page, 'Space')
+  await expect(goal(page)).toHaveText('1 / 3')
+})

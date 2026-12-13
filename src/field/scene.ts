@@ -1,0 +1,105 @@
+import * as T from 'three'
+import { vec3 } from '../contracts'
+import { createAvatar } from './avatar'
+import { ChaseCamera } from './camera'
+import type { Expedition, Presentation } from './expedition'
+import { createGlow } from './glow'
+import { createMagic } from './magic'
+import { createRelics, type Preview } from './relics'
+import { createVillage } from './village/index'
+
+// A driver may still be reclaiming the canvas used by the previous visit.
+// Acquire it before creating Three resources, and allow the browser to pick
+// its default adapter if the high-performance request is unavailable.
+export async function villageContext(canvas: HTMLCanvasElement, recovering = false) {
+  for (const delay of [0, 110, 340, 820]) {
+    if (delay) await new Promise(resolve => setTimeout(resolve, delay))
+    if (!canvas.isConnected) return
+    const context = canvas.getContext('webgl2', {
+      antialias: false, alpha: false, depth: true, powerPreference: delay || recovering ? 'default' : 'high-performance',
+    })
+    if (context && !context.isContextLost()) return context
+  }
+  throw new Error('无法初始化 WebGL 2。请确认浏览器已开启硬件加速，或返回工坊后重试。')
+}
+
+export function createScenery(canvas: HTMLCanvasElement, context?: WebGL2RenderingContext, recovering = false) {
+  const renderer = new T.WebGLRenderer({ canvas, context, powerPreference: 'high-performance', alpha: false })
+  const gl = renderer.getContext()
+  const gpu = gl.getExtension('WEBGL_debug_renderer_info')
+  const software = !!(gpu && /swiftshader|llvmpipe|software|basic render/i.test(gl.getParameter(gpu.UNMASKED_RENDERER_WEBGL)))
+  const low = software || recovering
+  const scene = new T.Scene()
+  const rig = new ChaseCamera()
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)')
+  const village = createVillage(scene, low)
+  const avatar = createAvatar(scene, low)
+  const magic = createMagic(scene, low)
+  const relics = createRelics(scene)
+  const glow = software ? undefined : createGlow(renderer, recovering ? 0 : 4)
+  const presentation: Presentation = {
+    pose(pose) {
+      avatar.update(pose)
+      const { x, y, z } = avatar.tip
+      return vec3(x, y, z)
+    },
+    tick: magic.tick, release: magic.release, reset: magic.reset,
+  }
+  let width = 0, height = 0, ratio = 0
+  const ceiling = software ? 550000 : recovering ? 1152000 : 2520000
+  let pixels = ceiling
+  function resize() {
+    const w = Math.max(1, canvas.clientWidth), h = Math.max(1, canvas.clientHeight)
+    const scale = Math.min(Math.sqrt(pixels / (w * h)), devicePixelRatio, 2.15)
+    if (w === width && h === height && scale === ratio) return false
+    width = w; height = h; ratio = scale
+    renderer.setSize(Math.max(1, Math.round(width * ratio)), Math.max(1, Math.round(height * ratio)), false)
+    rig.resize(width, height)
+    glow?.resize(canvas.width, canvas.height)
+    return true
+  }
+
+  // Limit fill cost on software WebGL and on very high-density displays.
+  // Adjust infrequently, leaving the physical simulation clock unchanged.
+  let measured = 0, duration = 0
+  function sample(dt: number) {
+    if (dt <= 0 || dt > .65 || (pixels <= 305000 && low)) return
+    duration += dt
+    measured++
+    if (measured < 90) return
+    const average = duration / measured
+    measured = 0; duration = 0
+    const floor = low ? 300000 : 680000
+    if (average > (low ? .072 : .037)) pixels = Math.max(floor, Math.round(pixels * .72))
+    else if (average < .018 && pixels < ceiling) pixels = Math.min(ceiling, Math.round(pixels * 1.19))
+  }
+
+  function draw(game: Expedition, dt: number, preview?: Preview, aim?: number) {
+    const { camera } = rig
+    rig.update(dt, game.actor.position, game.frame, !!preview, reduced.matches)
+    // React to what is being simulated, so custom inscriptions can also
+    // darken the sky. A normal spell leaves the dusk palette untouched.
+    const offerings = game.active.reduce((sum, cast) => sum + cast.spent, 0)
+    const strength = T.MathUtils.smoothstep(game.world.entityCount, 48, 106) *
+      T.MathUtils.smoothstep(offerings, 2400, 11500)
+    village.update(dt, game.elapsed, camera, strength)
+    relics.update(game.frame, game.journey.landmarks(game.frame), preview, aim, game.elapsed)
+    magic.setCircles(game.seals)
+    magic.update(dt, game.elapsed, camera, canvas.height)
+    if (glow) glow.draw(scene, camera)
+    else renderer.render(scene, camera)
+  }
+  resize()
+  return {
+    rig, presentation, draw, resize, sample,
+    dispose() {
+      magic.dispose()
+      avatar.dispose()
+      village.dispose()
+      relics.dispose()
+      glow?.dispose()
+      renderer.dispose()
+      if (!canvas.isConnected && !gl.isContextLost()) renderer.forceContextLoss()
+    },
+  }
+}
