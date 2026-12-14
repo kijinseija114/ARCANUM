@@ -5,6 +5,7 @@ import {
 } from 'lucide-react'
 import { RuneCanvas, type RuneNode } from '../circle'
 import { BODY_KINDS, BUILTINS, type Literal, type ResourceBudget, type NodeProfile } from '../contracts'
+import { builtinCost } from '../ide/reference'
 import { digits, format, IconButton, message } from './ui'
 import type { Program } from './program'
 import type { Session } from './experiment'
@@ -28,9 +29,11 @@ export function RunePanel({ program, session, selected, inspect, setInspect, cho
   const { graph } = program
   const node = graph.nodes.find(n => n.id === selected)
   const inspectMode = inspect || expanded
-  function firstConstant() {
-    const first = graph.nodes.find(n => n.op === 'CONST' && (n.type === 'Float' || n.type === 'Int'))
-      ?? graph.nodes.find(n => n.op === 'CONST')
+  function openConstants() {
+    const target = !dirty && program.travelParameter?.nodeId
+    const first = (target && graph.nodes.find(n => n.id === target))
+      || graph.nodes.find(n => n.op === 'CONST' && (n.type === 'Float' || n.type === 'Int'))
+      || graph.nodes.find(n => n.op === 'CONST')
     setInspect(true)
     if (first) choose(first.id)
   }
@@ -41,7 +44,7 @@ export function RunePanel({ program, session, selected, inspect, setInspect, cho
         <h2><Hexagon className="head-symbol" size={17}/>符文图</h2>
         <span className="node-count">{graph.nodes.length} 节点</span>
         <div className="head-tools">
-          <button type="button" className="edit-constants" onClick={firstConstant} disabled={!graph.nodes.some(n => n.op === 'CONST')}
+          <button type="button" className="edit-constants" onClick={openConstants} disabled={!graph.nodes.some(n => n.op === 'CONST')}
             title="查找并修改常量符文"><PencilLine size={13}/>常量</button>
           <IconButton className="desktop-only" icon={expanded ? Minimize2 : Maximize2} label={expanded ? '还原符文图' : '放大符文图'} size={15} onClick={expand}/>
           {!expanded && <IconButton className="desktop-only hide-runes" icon={X} label="隐藏符文面板" size={15} onClick={hide}/>}
@@ -138,7 +141,7 @@ function Inspector({ profile, program, node, choose, edit, dirty }: {
       <div className="inspect-detail">
         <span>{profile ? '累计 ' + format(profile.calls) + ' 次' : '单次消耗'}</span>
         <code>{profile ? format(profile.mana) + ' MP · ' + format(profile.gas) + ' Gas' :
-          signature ? signature.mana + ' MP · ' + signature.gas + ' Gas 起' : '尚未执行'}</code>
+          signature ? builtinCost(signature) : '尚未执行'}</code>
       </div>
       {latest && <div className="inspect-detail"><span>上次执行 T+{latest.tick}</span><code>{latest.value ?? 'Void'}</code></div>}
       <div className="edge-list">

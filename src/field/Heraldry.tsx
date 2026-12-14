@@ -1,4 +1,7 @@
 import { memo, type CSSProperties } from 'react'
+import { exits, regionEdge, regions, route } from './atlas/routes'
+import { canal, lanes, pools } from './regions/imperial/streets'
+import { residence } from './regions/doors'
 import type { Inscription } from './grimoire'
 import type { FieldState } from './session'
 import { houses, stalls, trees } from './village/map'
@@ -66,8 +69,35 @@ const mapBase = <g>
   </g>)}
 </g>
 
+const RegionBase = memo(function RegionBase({ region, walls, city, room }: Pick<FieldState, 'region' | 'walls' | 'city' | 'room'>) {
+  const color = regions[region].color
+  const w = room?.halfX ?? regionEdge(region)+1, d = room?.halfZ ?? w
+  return <g>
+    <circle r={city ? 99 : 38} fill="#172539"/>
+    <rect x={-w} y={-d} width={2*w} height={2*d} rx={room ? .3 : 3} fill={color} fillOpacity=".36"/>
+    {!room && <circle r="5.6" fill="#ffe9c4" opacity=".3"/>}
+    {city && !room ? <>
+      <rect x={canal.x-canal.radius} y={canal.start} width={2*canal.radius} height={canal.end-canal.start} fill="#499595"/>
+      <path d="M0 -11V40M-40 0H40" strokeWidth="5.6" stroke="#ffebc5" opacity=".4"/>
+      {lanes.map((road,i) => <polyline key={i} points={road.points.join(' ')} fill="none" strokeWidth={road.width} stroke="#ffebc5" opacity=".26"/>)}
+    </> : !room && exits(region).map(e => <path key={e.to} d={'M0 0V'+e.z+'H'+e.x} fill="none" strokeWidth="3.3" stroke="#ffebc5" opacity=".58"/>)}
+    {walls.map((w,i) => <rect key={i} transform={'translate('+w.x+' '+w.z+') rotate('+ (-(w.yaw ?? 0)*180/Math.PI)+')'}
+      x={-w.halfX} y={-w.halfZ} width={w.halfX*2} height={w.halfZ*2} rx=".32"
+      fill="#182939" stroke={color} strokeWidth=".27"/>)}
+    {room ? <path d="M-1.1 -.6L0 .6L1.1 -.6" transform={'translate(0 '+(d-.61)+')'} fill="none" stroke="#ffdd89" strokeWidth=".44"/> : city && <>
+      {pools.map(b => <rect key={b.x} x={b.x-b.halfX} y={b.z-b.halfZ} width={b.halfX*2} height={b.halfZ*2} fill="#499595"/>)}
+      {city.doors.map(b => <circle key={b.id} cx={b.x} cy={b.z} r={residence(b.kind) ? .53 : .88} fill="#ffe2a2"/>)}
+    </>}
+  </g>
+})
+
 export function Compass({ info }: { info: FieldState }) {
   const { position: p, progress, circles, facing, yaw } = info
+  const next = info.destination && route(info.region, info.destination)[0]
+  const tracking = info.city && !info.room
+  const scale = tracking ? .96 : info.room ? Math.min(1.91,20.5/Math.max(info.room.halfZ,Math.hypot(p.x,p.z)))
+    : Math.min(1, 22/Math.max(1, Math.hypot(p.x,p.z)))
+  const cx = tracking ? p.x : 0, cz = tracking ? p.z : 0
   return <svg className="v-compass" viewBox="-30 -30 60 60" aria-hidden="true">
     <defs>
       <clipPath id="v-map-mask"><circle r="24.65"/></clipPath>
@@ -77,17 +107,32 @@ export function Compass({ info }: { info: FieldState }) {
       </linearGradient>
     </defs>
     <circle r="27" fill="#101b30" stroke="url(#v-bezel)" strokeWidth=".6"/>
-    <g clipPath="url(#v-map-mask)">
-      {mapBase}
+    <g clipPath="url(#v-map-mask)"><g transform={'scale('+scale+') translate('+(-cx)+' '+(-cz)+')'}>
+      {info.region === 'village' ? mapBase : <RegionBase region={info.region} walls={info.walls} city={info.city} room={info.room}/>}
+      {info.routeLine.length>1 && <polyline points={info.routeLine.map(pt => [pt.x,pt.z]).join(' ')}
+        fill="none" stroke="#ffef88" strokeWidth=".86" strokeDasharray="1.3 .7"/>}
+      {!info.room && exits(info.region).map(e => {
+        const selected = e.to === next?.to
+        const distance = Math.hypot(e.x-cx,e.z-cz)
+        const k = Math.min(1,20/distance)
+        return <g key={e.to}>
+          {selected && !tracking && <path d={'M'+p.x+' '+p.z+(e.x && Math.abs(p.z-e.z) > 1.5 ? 'L0 '+e.z : '')+'L'+e.x+' '+e.z}
+            fill="none" stroke="#fff3a7" strokeWidth=".75" strokeDasharray="1 1"/>}
+          <g transform={'translate('+(cx+(e.x-cx)*k)+' '+(cz+(e.z-cz)*k)+') rotate('+({ 北: 0, 东: 90, 南: 180, 西: -90 }[e.direction])+')'}>
+            <circle r={selected ? 3.7 : 2.5} fill={selected ? '#ffdd88' : '#202b47'} stroke="#ffdfa1" strokeWidth=".4"/>
+            <path d="M-1.2 .6L0 -1L1.2 .6" stroke={selected ? '#19314b' : '#fff2c0'} strokeWidth=".76" fill="none"/>
+          </g>
+        </g>
+      })}
       <path d="M0 0L-5 -9Q0 -12 5 -9Z" fill="#b9f8ff" opacity=".28"
         transform={'translate(' + p.x + ' ' + p.z + ') rotate(' + (-facing * 180 / Math.PI) + ')'}/>
       {circles.map((pt, i) => <circle key={i} cx={pt.x} cy={pt.z} r="1.9" fill="#9bb4ff3b" stroke="#b3bcff" strokeWidth=".47"/>)}
       {progress.marks.map(({ position, done, primary }, i) => <path key={i} transform={'translate(' + position.x + ' ' + position.z + ')'}
         d="M0 -1.65L1.28 0L0 1.65L-1.28 0Z" stroke="#392e36" strokeWidth=".32" fill={done ? '#68f3c2' : primary ? '#ffda70' : '#dce4ef'}/>)}
-      <g transform={'translate(' + p.x + ' ' + p.z + ') rotate(' + (-yaw * 180 / Math.PI) + ')'}>
+      <g transform={'translate(' + p.x + ' ' + p.z + ') rotate(' + (-yaw * 180 / Math.PI) + ') scale('+1/Math.max(1,scale)+')'}>
         <path d="M0 -2.5L1.72 1.85L0 1L-1.72 1.85Z" fill="#f3ffff" stroke="#234362" strokeWidth=".45" strokeLinejoin="round"/>
       </g>
-    </g>
+    </g></g>
     <circle r="24.65" fill="none" stroke="#e9c598" strokeWidth=".27"/>
     {points(48).map((angle,i) => <path key={angle} d={'M0 25.1V' + (i%4 === 0 ? 26.55 : 25.9)}
       stroke="#f8d496" strokeWidth=".27" transform={'rotate(' + angle + ')'}/>)}

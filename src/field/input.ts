@@ -1,14 +1,14 @@
 import type { Vec3 } from '../contracts'
 import type { ChaseCamera } from './camera'
 import type { Aim, Expedition } from './expedition'
-import { siteError, still, type WalkInput } from './motion'
+import { still, type WalkInput } from './motion'
 import type { Preview } from './relics'
 
-export type Panel = 'journey' | 'book' | 'help' | 'pause'
+export type Panel = 'atlas' | 'journey' | 'book' | 'help' | 'pause' | 'outfit' | 'calendar' | 'commission' | 'city'
 
 const binds = new Set(['KeyW','KeyA','KeyS','KeyD','ArrowRight','ArrowLeft','ArrowUp','ArrowDown',
-  'ShiftLeft','ShiftRight','Space','KeyE','KeyF','KeyX','KeyC','KeyB','KeyM','KeyQ','KeyR',
-  'F2','Escape','KeyH','Digit1','Digit2','Digit3','Digit4','Digit5','Digit6'])
+  'ShiftLeft','ShiftRight','Space','KeyE','KeyF','KeyX','KeyC','KeyB','KeyM','KeyJ','KeyQ','KeyR',
+  'F2','Escape','KeyH','KeyI','KeyT','KeyG','KeyN','Digit1','Digit2','Digit3','Digit4','Digit5','Digit6'])
 
 export class FieldInput {
   panel?: Panel
@@ -23,7 +23,7 @@ export class FieldInput {
   private stickReset?: () => void
 
   constructor(private canvas: HTMLCanvasElement, readonly rig: ChaseCamera, public game: Expedition,
-    private sync: () => void, private restart: () => void) {
+    private sync: () => void, private restart: () => void, private interact?: () => void) {
     const options = { signal: this.listeners.signal }
     window.addEventListener('keydown', e => this.key(e), options)
     window.addEventListener('keyup', e => this.keys.delete(e.code), options)
@@ -83,8 +83,8 @@ export class FieldInput {
   get targetId() { return this.target?.propId }
   get preview(): Preview | undefined {
     if (!this.site) return
-    const { spell, actor } = this.game
-    return { point: this.site, radius: spell.radius, tint: spell.tint, error: siteError(actor.position, this.site) }
+    const { spell } = this.game
+    return { point: this.site, radius: spell.radius, tint: spell.tint, error: this.game.castError(true, this.site) }
   }
 
   focus() { this.canvas.focus({ preventScroll: true }) }
@@ -92,7 +92,7 @@ export class FieldInput {
   private pick(e: PointerEvent, ground: boolean) {
     const rect = this.canvas.getBoundingClientRect()
     return this.rig.pick((e.clientX - rect.left) * 2 / rect.width - 1, 1 - (e.clientY - rect.top) * 2 / rect.height,
-      this.game.actor.position, this.game.frame, this.game.journey.landmarks(this.game.frame), ground)
+      this.game.actor.position, this.game.frame, this.game.journey.landmarks(this.game.frame), ground, this.game.stats.reach)
   }
 
   private key(e: KeyboardEvent) {
@@ -111,8 +111,13 @@ export class FieldInput {
       case 'KeyX': this.dispel(); break
       case 'KeyC': this.centre(); break
       case 'KeyB': this.open('book'); break
-      case 'KeyM': this.open('journey'); break
+      case 'KeyM': this.open('atlas'); break
+      case 'KeyN': if (this.interact) this.open('city'); break
+      case 'KeyG': this.interact?.(); break
+      case 'KeyJ': this.open('journey'); break
       case 'KeyH': this.open('help'); break
+      case 'KeyI': this.open('outfit'); break
+      case 'KeyT': this.open('calendar'); break
       case 'KeyR': this.restart(); break
       case 'F2': this.toggleHud(); break
       case 'Escape':
@@ -228,7 +233,7 @@ export class FieldInput {
   inscribe() {
     if (this.site) {
       if (this.game.cast(true, { point: this.site }, true)) this.site = undefined
-    } else if (!this.game.ignite()) {
+    } else if (!this.game.ignite() && !this.game.prepared.length) {
       this.site = this.game.autoAim(this.rig.yaw, true).point
       this.game.inform('再按 F 留下法阵，稍后可一起启动。')
     }

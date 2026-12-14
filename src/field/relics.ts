@@ -1,6 +1,8 @@
 import * as T from 'three'
 import type { SceneBody, Vec3, WorldFrame } from '../contracts'
 import type { Landmark } from './journey'
+import { contour } from './regions/contour'
+import { flat, type Height } from './regions/height'
 
 export interface Preview {
   point: Vec3
@@ -151,6 +153,8 @@ export function createRelics(scene: T.Scene) {
     return marker
   }
   const prediction = disc(ghost, 1)
+  const landscape = new T.PlaneGeometry(2, 2, 30, 30)
+  let previous: { point: Vec3; radius: number; height: Height } | undefined
   const cursor = sprite(lock, 2.08)
   const pool = Array.from({ length: 3 }, () => {
     const standBody = new T.Mesh(stand, pedestal)
@@ -202,7 +206,7 @@ export function createRelics(scene: T.Scene) {
   }
   return {
     update(frame: WorldFrame, objectives: readonly Landmark[], preview: Preview | undefined,
-      aimed: number | undefined, time: number) {
+      aimed: number | undefined, time: number, height = flat) {
       let gems = 0, tests = 0
       cursor.visible = false
       for (const b of frame.bodies) {
@@ -256,15 +260,21 @@ export function createRelics(scene: T.Scene) {
       }
       prediction.visible = !!preview
       if (preview) {
+        prediction.geometry = height === flat ? plane : landscape
+        if (height !== flat && (previous?.point !== preview.point || previous.radius !== preview.radius || previous.height !== height)) {
+          contour(landscape, preview.point, preview.radius / .91, height)
+          previous = { point: preview.point, radius: preview.radius, height }
+        }
         prediction.scale.setScalar(preview.radius / .91)
         prediction.position.set(preview.point.x, .055, preview.point.z)
         prediction.material.color.set(preview.error ? '#ff3728' : preview.tint)
         prediction.material.opacity = .84 + .15 * Math.sin(time * 4)
-        prediction.rotation.z = -time * .29
+        prediction.rotation.z = height === flat ? -time * .29 : 0
       }
     },
     dispose() {
       root.removeFromParent()
+      landscape.dispose()
       for (const obj of [site, ghost, lock, guide, shine, plane, stand, jewel, halo, cube, stone, ...materials]) obj.dispose()
     },
   }

@@ -1,6 +1,8 @@
 import * as T from 'three'
 import type { Color, Vec3 } from '../../contracts'
 import { batch, commit, stamp, TAU } from '../../rendering/shared'
+import { contour } from '../regions/contour'
+import { flat, type Height } from '../regions/height'
 import { emit, linear, luminous, type Lighting } from './lighting'
 
 export interface FieldSeal {
@@ -151,7 +153,7 @@ export function createInscriptions(scene: T.Scene, low: boolean, lighting: Light
   const atlas = new Map<string, ReturnType<typeof rasterize>>()
   const seals = new Map<number, ReturnType<typeof create>>()
   const at = new T.Vector3()
-  function create(spec: FieldSeal) {
+  function create(spec: FieldSeal, height: Height) {
     const { svg } = spec
     let image = atlas.get(svg)
     if (!image) atlas.set(svg, image = rasterize(svg, low))
@@ -170,7 +172,9 @@ export function createInscriptions(scene: T.Scene, low: boolean, lighting: Light
         uvp=uv;
         gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
       }`
-    const ground = new T.Mesh(disc, new T.ShaderMaterial({
+    const surface = height === flat ? disc : new T.PlaneGeometry(2.32, 2.32, 36, 36)
+    if (surface !== disc) contour(surface, spec.origin, spec.radius, height)
+    const ground = new T.Mesh(surface, new T.ShaderMaterial({
       ...luminous, uniforms, vertexShader, fragmentShader: engraving,
     }))
     ground.rotation.x = -Math.PI / 2
@@ -184,17 +188,18 @@ export function createInscriptions(scene: T.Scene, low: boolean, lighting: Light
     scene.add(ground, veil)
     const pulses = new Map<string, number>()
     return {
-      spec, ground, veil, uniforms, nodes, pulses, live: true,
+      spec, ground, veil, uniforms, nodes, pulses, height, live: true,
       dispose() {
         ground.removeFromParent()
         veil.removeFromParent()
         ground.material.dispose()
         veil.material.dispose()
+        if (surface !== disc) surface.dispose()
         if (--image.references === 0) { image.dispose(); atlas.delete(svg) }
       },
     }
   }
-  function setCircles(list: readonly FieldSeal[]) {
+  function setCircles(list: readonly FieldSeal[], height = flat) {
     for (const state of seals.values()) state.live = false
     for (const spec of list) {
       let state = seals.get(spec.id)
@@ -210,7 +215,7 @@ export function createInscriptions(scene: T.Scene, low: boolean, lighting: Light
           old.dispose()
           seals.delete(old.spec.id)
         }
-        seals.set(spec.id, state = create(spec))
+        seals.set(spec.id, state = create(spec, height))
       }
       state.live = true
       state.spec = spec
@@ -244,7 +249,7 @@ export function createInscriptions(scene: T.Scene, low: boolean, lighting: Light
       ground.scale.setScalar(r)
       ground.visible = !!u.graph.value.image
       const h = (.47 + 2.78 * power * power) * opacity
-      veil.position.set(x, h * .5 + .038, z)
+      veil.position.set(x, s.height(x, z) + h * .5 + .038, z)
       veil.scale.set(.862 * r, h, .862 * r)
       veil.visible = opacity > .6
       lighting.pool(ground.position, tint, r * 1.46, -.49 * opacity)
@@ -253,6 +258,7 @@ export function createInscriptions(scene: T.Scene, low: boolean, lighting: Light
         const a = i * TAU / 12
         const lit = .5 + .5 * Math.sin(age * 3.34 + a * 3)
         at.set(x + Math.cos(a) * r * .862, .064, z + Math.sin(a) * r * .862)
+        at.y += s.height(at.x, at.z)
         lighting.flare(at, GOLD, r * (.09 + lit * .12), (.36 + .51 * lit) * Math.max(0, 2 * opacity - 1), .04)
       }
       for (const [nodeId, start] of s.pulses) {
@@ -261,6 +267,7 @@ export function createInscriptions(scene: T.Scene, low: boolean, lighting: Light
         const point = s.nodes.get(nodeId)!
         const fade = opacity * (1 - t)
         at.set(x + r * point.x, .056, z + r * point.y)
+        at.y += s.height(at.x, at.z)
         stamp(highlights, at, tint, r * (.046 + .073 * t), fade * .69, 1)
         lighting.flare(at, tint, .107 * r, .37 * fade, age * .64)
       }

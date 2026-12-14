@@ -2,33 +2,41 @@ import * as T from 'three'
 import { vec3, type Vec3, type WorldFrame } from '../contracts'
 import { type Aim, aimProp } from './expedition'
 import type { Landmark } from './journey'
-import { clamp, horizontal, REACH, sight } from './motion'
-import { cameraObstacles } from './village/map'
+import { clamp, horizontal, REACH, sight, villageTerrain } from './motion'
+import { flat } from './regions/height'
+import type { ScenerySight } from './regions/occlusion'
 
 const pitch = .193
 const zoom = 7.05
 const position = (v: T.Vector3) => vec3(v.x, v.y, v.z)
 
 export class ChaseCamera {
+  area = villageTerrain
+  scenery?: ScenerySight
   readonly camera = new T.PerspectiveCamera(50, 1.6, .055, 285)
   yaw = 0
   pitch = pitch
   distance = zoom
   private arm = zoom
+  private visibleFraction = 1
   private reveal = 0
   private spread = 0
   private centre = new T.Vector3()
   private ray = new T.Raycaster()
   private takenOver = false
   private fresh = true
+  closeView = false
 
   reset() {
     this.yaw = 0
-    this.pitch = pitch
-    this.arm = this.distance = zoom
+    this.pitch = this.area.indoors ? .127 : this.area.edge > 30 ? .081 : pitch
+    this.arm = this.distance = this.area.indoors ? 4.94 : zoom
+    this.visibleFraction = 1
+    this.resize(this.camera.aspect, 1)
     this.reveal = this.spread = 0
     this.fresh = true
     this.takenOver = false
+    this.closeView = false
   }
 
   turn(dx: number, dy: number) {
@@ -44,12 +52,13 @@ export class ChaseCamera {
 
   resize(width: number, height: number) {
     this.camera.aspect = width / height
-    this.camera.fov = 50 + 14 * clamp(1 - this.camera.aspect, 0, .75)
+    this.camera.fov = (this.area.indoors ? 58 : 50) + 14 * clamp(1 - this.camera.aspect, 0, .75)
     this.camera.updateProjectionMatrix()
     this.fresh = true
   }
 
   update(dt: number, feet: Vec3, frame: WorldFrame, arranging: boolean, reduced: boolean) {
+    const cameraObstacles = this.area.camera
     const aspect = this.camera.aspect
     const portrait = clamp(1.03 - aspect, 0, .67)
     const c = Math.cos(this.yaw), s = Math.sin(this.yaw)
@@ -81,8 +90,8 @@ export class ChaseCamera {
     const show = this.reveal
     const shoulder = Math.max(0, .65 - portrait * 1.42) * clamp((this.distance - 3.5) / 3.5, 0, 1)
     const local = new T.Vector3(feet.x + c * shoulder,
-      clamp(1.1 + this.distance * .136, 1.53, 2.21), feet.z - s * shoulder)
-    const anchor = new T.Vector3(feet.x, 1.63, feet.z)
+      feet.y + clamp(1.1 + this.distance * .136, 1.53, 2.21), feet.z - s * shoulder)
+    const anchor = new T.Vector3(feet.x, feet.y + 1.63, feet.z)
     const pivot = local.clone().lerp(this.centre, show * .86)
     pivot.y -= show * (2.02 - 2.93 * portrait)
     if (sight(position(anchor), position(pivot), .1, cameraObstacles) < 1) pivot.copy(anchor)
@@ -108,21 +117,46 @@ export class ChaseCamera {
     if (ratio < .46) {
       const tall = offset(p + (1.39 - p) * (1 - ratio / .46))
       const lifted = clearance(tall)
-      if (lifted >= ratio) { ratio = lifted; arm = tall }
+      if (lifted > ratio && lifted * wanted > 2.7) { ratio = lifted; arm = tall }
     }
     const safe = Math.max(.48, wanted * ratio - (ratio < 1 ? .19 : 0))
     this.arm = this.fresh ? safe : Math.min(safe, T.MathUtils.lerp(this.arm, safe, step))
-    this.fresh = false
     const eye = pivot.clone().addScaledVector(arm, this.arm)
     const line = sight(position(anchor), position(eye), .11, cameraObstacles)
     if (line < 1) eye.lerpVectors(anchor, eye, Math.max(.015, line - .022))
-    eye.y = Math.max(.35, eye.y)
+    eye.y = Math.max(this.area.height(eye.x, eye.z) + .35, eye.y)
+    // Model details such as hanging silks can sit outside the walking
+    // colliders. Pull the lens in before those faces reach the near plane.
+    let visibleArm = this.arm
+    if (this.scenery && this.arm>.75) {
+      const limit=this.scenery.fraction(anchor,eye)
+      const length=anchor.distanceTo(eye)
+      const available=limit<1 ? Math.max(0,limit-.16/Math.max(.16,length)) : 1
+      // Keep probing the full boom while obscured. Probing the shortened
+      // distance instead would cause a static lens to oscillate at a curtain.
+      this.visibleFraction=Math.min(available,T.MathUtils.lerp(this.visibleFraction,1,step))
+      if (this.visibleFraction<1) {
+        eye.lerpVectors(anchor,eye,this.visibleFraction)
+        visibleArm=Math.min(this.arm,length*this.visibleFraction)
+      }
+    } else this.visibleFraction=1
+    this.fresh=false
+    // A solid wall right behind the player leaves no space for a chase
+    // camera. Keep the requested bearing and ease up to eye level instead
+    // of looking straight down at the hat. A small dead band avoids flicker.
+    const close = 1 - T.MathUtils.smoothstep(visibleArm, .75, 2.65)
+    if (close > 0) {
+      const direction = pivot.clone().sub(eye).normalize().lerp(offset(p).negate(), close)
+      eye.lerp(anchor, close)
+      pivot.copy(eye).add(direction)
+    }
+    this.closeView = eye.distanceTo(anchor) < (this.closeView ? 1.4 : 1.2)
     this.camera.position.copy(eye)
     this.camera.lookAt(pivot)
     this.camera.updateMatrixWorld()
   }
 
-  pick(x: number, y: number, feet: Vec3, frame: WorldFrame, marks: readonly Landmark[], ground: boolean): Aim {
+  pick(x: number, y: number, feet: Vec3, frame: WorldFrame, marks: readonly Landmark[], ground: boolean, reach = REACH): Aim {
     this.ray.setFromCamera(new T.Vector2(x, y), this.camera)
     const ray = this.ray.ray, eye = position(ray.origin)
     if (!ground) {
@@ -133,22 +167,38 @@ export class ChaseCamera {
         const depth = p.distanceTo(ray.origin)
         const d = ray.distanceToPoint(p)
         if (d > Math.max(.68, b.size + .3, depth * .037) ||
-          sight(eye, b.position, .03) < 1 || d + .019 * depth >= best) continue
+          sight(eye, b.position, .03, this.area.walls) < 1 || d + .019 * depth >= best) continue
         best = d + .019 * depth
         chosen = aimProp(b)
       }
       if (chosen) return chosen
     }
     const depth = ray.direction.y < -.001
-      ? Math.min(95, -ray.origin.y / ray.direction.y) : REACH + this.arm + 3
+      ? Math.min(95, -ray.origin.y / ray.direction.y) : reach + this.arm + 3
     const p = ray.at(depth, new T.Vector3())
+    const { height } = this.area
+    if (height !== flat) {
+      // March until the first hillside, then refine the point under the cursor.
+      for (let t = .5; t <= depth + .5; t += .5) {
+        ray.at(t, p)
+        if (p.y > height(p.x, p.z)) continue
+        let a = t - .5, b = t
+        for (let i = 0; i < 9; i++) {
+          const mid = .5 * (a + b)
+          ray.at(mid, p)
+          if (p.y > height(p.x, p.z)) a = mid
+          else b = mid
+        }
+        break
+      }
+    }
     if (ground || marks.some(m => m.mode === 'staff')) {
       const site = marks.find(m => (m.kind === 'altar' || m.kind === 'pad') && horizontal(p, m.position) < 2.05)
       if (site) return { point: site.position }
-      if (ground) return { point: vec3(p.x, 0, p.z) }
+      if (ground) return { point: vec3(p.x, height(p.x, p.z), p.z) }
     }
     const length = Math.max(.01, Math.hypot(p.x - feet.x, p.z - feet.z))
-    if (length > REACH) p.lerpVectors(new T.Vector3().copy(feet), p, REACH / length)
+    if (length > reach) p.lerpVectors(new T.Vector3().copy(feet), p, reach / length)
     return { point: vec3(p.x, clamp(p.y, .1, 12), p.z) }
   }
 }

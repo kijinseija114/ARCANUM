@@ -233,10 +233,22 @@ export function decode(graph: MagicCircle): ProgramIR {
   return ir
 }
 
-export function changeConstant(graph: MagicCircle, nodeId: string, literal: Literal): MagicCircle {
+// A short-lived pair for one synchronous build. No caching by graph identity:
+// a caller may mutate a graph between requests, so decode every new input.
+export class DecodedCircle {
+  readonly ir: ProgramIR
+  constructor(readonly graph: MagicCircle) {
+    this.ir = decode(graph)
+  }
+}
+
+export function decodeEdit(graph: MagicCircle, nodeId: string, literal: Literal) {
   const node = graph.nodes.find(n => n.id === nodeId)
   if (node?.op !== 'CONST') throw new ProgramError('仅可修改存在的常量符文。', 'E_LITERAL')
   const next = { ...graph, nodes: graph.nodes.map(n => n === node ? { ...n, literal } : n) }
-  decode(next)
-  return next
+  return new DecodedCircle(next)
+}
+
+export function changeConstant(graph: MagicCircle, nodeId: string, literal: Literal): MagicCircle {
+  return decodeEdit(graph, nodeId, literal).graph
 }

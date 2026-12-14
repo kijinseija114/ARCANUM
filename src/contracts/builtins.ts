@@ -22,6 +22,7 @@ function host(name: HostName, inputs: Params, result: ValueType, mana: number, g
 }
 const numerics = ['Int', 'Float'] as const
 const vectors = ['Vec2', 'Vec3'] as const
+export const MOTION_MANA = { set_velocity: 1, apply_impulse: 4, apply_force: 1 } as const
 export const BUILTINS: readonly BuiltinSignature[] = [
   primitive('vec2', { x: 'Float', y: 'Float' }, 'Vec2', '创建二维向量。'),
   primitive('vec3', { x: 'Float', y: 'Float', z: 'Float' }, 'Vec3', '创建三维向量，Y 轴朝上。'),
@@ -49,9 +50,10 @@ export const BUILTINS: readonly BuiltinSignature[] = [
   primitive('cross', { a: 'Vec3', b: 'Vec3' }, 'Vec3', '计算两个三维向量的叉积。', 4),
   host('summon', { kind: 'BodyKind', position: 'Vec3' }, 'Entity', 32, 24, '召唤一个物理实体，每个模拟步另消耗 1 MP。'),
   host('destroy', { entity: 'Entity' }, 'Void', 0, 5, '销毁本次施法召唤的实体。'),
-  host('apply_force', { entity: 'Entity', force: 'Vec3' }, 'Void', 1, 6, '在当前物理步施加力，单位为牛顿。'),
-  host('apply_impulse', { entity: 'Entity', impulse: 'Vec3' }, 'Void', 4, 8, '施加瞬时冲量，单位为牛顿秒。'),
-  host('set_velocity', { entity: 'Entity', velocity: 'Vec3' }, 'Void', 1, 6, '设置动态实体的速度，单位为米每秒。'),
+  host('apply_force', { entity: 'Entity', force: 'Vec3' }, 'Void', MOTION_MANA.apply_force, 6, '当前步施力，单位为牛顿。召唤物按合力预计产生的动量预付操控费。'),
+  host('apply_impulse', { entity: 'Entity', impulse: 'Vec3' }, 'Void', MOTION_MANA.apply_impulse, 8, '施加瞬时冲量，单位为牛顿秒。召唤物按动量峰值预付操控费。'),
+  host('set_velocity', { entity: 'Entity', velocity: 'Vec3' }, 'Void', MOTION_MANA.set_velocity, 6, '设置速度，单位为米每秒。召唤物按动量峰值预付操控费。'),
+  host('charge', { entity: 'Entity', mana: 'Int' }, 'Void', 0, 6, '为本次施法的召唤物注入等量 MP，储量上限 1024。下一次接触将释放全部储量。'),
   host('query_sphere', { center: 'Vec3', radius: 'Float' }, 'Array<Entity>', 1, 32, '查询球内可控的动态实体。'),
   host('raycast', { origin: 'Vec3', direction: 'Vec3', distance: 'Float' }, 'Entity', 1, 20, '检测射线上的第一个实体，用 is_alive 检查是否命中。'),
   host('emit_light', { position: 'Vec3', color: 'Color', intensity: 'Float' }, 'Void', 2, 6, '发出短暂亮光，不创建刚体。'),
@@ -59,6 +61,9 @@ export const BUILTINS: readonly BuiltinSignature[] = [
   host('attach_constraint', { entity: 'Entity', anchor: 'Entity', length: 'Float' }, 'Void', 8, 18, '连接两个实体，长度单位为米。'),
   host('position_of', { entity: 'Entity' }, 'Vec3', 0, 3, '读取世界坐标，也可以写作 entity.position。'),
   host('velocity_of', { entity: 'Entity' }, 'Vec3', 0, 3, '读取线速度，也可以写作 entity.velocity。'),
+  host('momentum_of', { entity: 'Entity' }, 'Vec3', 0, 3, '读取线动量向量，单位为千克·米每秒。'),
+  host('charge_of', { entity: 'Entity' }, 'Int', 0, 3, '读取当前储存的注能 MP。'),
+  host('damage_of', { entity: 'Entity' }, 'Float', 0, 3, '读取目标在本场景中的累计承伤。'),
   host('is_alive', { entity: 'Entity' }, 'Bool', 0, 2, '检验实体句柄是否仍有效。'),
   host('is_dynamic', { entity: 'Entity' }, 'Bool', 0, 2, '判断实体当前能否受到力的作用。'),
   host('set_color', { entity: 'Entity', color: 'Color' }, 'Void', 1, 4, '设置动态实体的颜色。'),

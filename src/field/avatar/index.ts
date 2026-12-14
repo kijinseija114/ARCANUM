@@ -1,4 +1,7 @@
 import * as T from 'three'
+import { defaultLoadout, type Loadout } from '../equipment'
+import { flat, type Height } from '../regions/height'
+import type { Daylight } from '../village/daylight'
 import { Atelier, abs, clamp, cos, lerp, PI, side, sin, smoothstep, tau } from './atelier'
 import { portrait } from './portrait'
 import { costume } from './costume'
@@ -7,6 +10,7 @@ import { contactShadow, crystalGlow, illustration } from './shading'
 
 export interface MagePose {
   x: number
+  y?: number
   z: number
   yaw: number
   speed: number
@@ -63,7 +67,7 @@ function articulation(g: Atelier) {
   return { reach, rotate, clearSleeve }
 }
 
-export function createAvatar(scene: T.Scene, low: boolean) {
+export function createAvatar(scene: T.Scene, low: boolean, light?: Daylight) {
   const g = new Atelier(low)
   const { hips, chest, cape, apron, train, tails, legs, arms } = costume(g)
   const { head, eyes, cascade, curl, pendant } = portrait(g, chest)
@@ -75,18 +79,29 @@ export function createAvatar(scene: T.Scene, low: boolean) {
   const tip = new T.Vector3(), target = new T.Vector3()
   const feet = [new T.Vector3(), new T.Vector3()]
   const flash = { value: 0 }
-  const glow = crystalGlow(flash)
-  const shadow = contactShadow(feet)
-  const robe = new T.Mesh(g.geometry(), illustration(g.pose, glow.position, flash))
+  const tint = { value: new T.Matrix3() }
+  const glow = crystalGlow(flash, tint)
+  const shadow = contactShadow(feet, light)
+  const { geometry, select } = g.geometry()
+  const robe = new T.Mesh(geometry, illustration(g.pose, glow.position, flash, tint, light))
   root.add(robe, glow, shadow)
   scene.add(root)
   let stride = 0, velocity = 0, turn = 0, lastYaw: number | undefined
   let lateral = 0, forward = 1
 
+  function equip(loadout: Loadout) {
+    if (!select(loadout)) return
+    // Map the original cyan light into the stone's spectrum, including light
+    // falling on the sleeves. White glints stay independent of the tint.
+    if (loadout.core === 'amber') tint.value.set(0, 0, 1, 0, .54, 0, .42, 0, 0)
+    else if (loadout.core === 'sapphire') tint.value.set(.64, 0, 0, 0, .36, 0, 0, 0, 1)
+    else tint.value.identity()
+  }
+
   function update(pose: MagePose) {
     const { x, z, yaw, elapsed: t, cast, ritual } = pose
     const dt = clamp(pose.dt, 0, .1)
-    root.position.set(x, 0, z)
+    root.position.set(x, pose.y ?? 0, z)
     root.rotation.y = yaw
     const dy = yaw - (lastYaw ?? yaw)
     const amount = 1 - Math.exp(-13 * dt)
@@ -193,6 +208,22 @@ export function createAvatar(scene: T.Scene, low: boolean) {
     root.localToWorld(tip.copy(glow.position))
   }
 
+  // The projected shadow reaches beyond the feet. Fit its half-metre grid
+  // to rolling terrain once per draw, leaving flat streets untouched.
+  let surface = flat
+  function fitShadow(height: Height) {
+    if (height === flat && surface === flat) return
+    surface = height
+    const p = shadow.geometry.getAttribute('position')
+    const { x, y, z } = root.position, c = cos(root.rotation.y), s = sin(root.rotation.y)
+    for (let i = 0; i < p.count; i++) {
+      const u = p.getX(i), v = p.getZ(i)
+      p.setY(i, height(x + u * c + v * s, z + v * c - u * s) - y)
+    }
+    p.needsUpdate = true
+    shadow.position.y = height === flat ? .011 : .027
+  }
+
   function dispose() {
     root.removeFromParent()
     for (const part of [robe, glow, shadow]) {
@@ -200,6 +231,7 @@ export function createAvatar(scene: T.Scene, low: boolean) {
       part.material.dispose()
     }
   }
+  equip(defaultLoadout)
   update({ x: 0, z: 0, yaw: 0, speed: 0, dt: 0, elapsed: 0, cast: -1, ritual: false, moveX: 0, moveZ: 0 })
-  return { update, tip, dispose }
+  return { update, tip, equip, fitShadow, dispose, setVisible(visible: boolean) { root.visible = visible } }
 }

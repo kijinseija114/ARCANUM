@@ -23,7 +23,13 @@ export const snippets = [
 export function signature(s: BuiltinSignature) {
   return s.name + '(' + s.params.map(p => p.name + ': ' + p.type).join(', ') + ')' + (s.result === 'Void' ? '' : ' -> ' + s.result)
 }
+export function builtinCost(s: BuiltinSignature) {
+  const mana = s.name === 'charge' ? '按注能量扣除 MP'
+    : s.name === 'set_velocity' || s.name === 'apply_impulse' || s.name === 'apply_force' ? '基础 ' + s.mana + ' MP'
+    : s.mana + ' MP'
+  return mana + ' · ' + s.gas + ' Gas 起'
+}
 export function builtinHint(s: BuiltinSignature) {
-  return s.description + (s.kind === 'host' ? '  ' + s.mana + ' MP · ' + s.gas + ' Gas 起' : '')
+  return s.description + (s.kind === 'host' ? '  ' + builtinCost(s) : '')
 }
 export const operations = Array.from(new Set(BUILTINS.map(s => s.name).concat(forms.map(f => f[0]))))

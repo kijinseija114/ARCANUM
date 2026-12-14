@@ -2,7 +2,19 @@ import type { BodyKind, Color, Vec3 } from '../contracts/values'
 import type { HostAPI, SceneRole, WorldFrame } from '../contracts/world'
 import { scalar, shape, tint, vector } from './guards'
 
+// The movement controller and Rapier use the same footprint and height.
+export const CHARACTER_RADIUS = .32
+export const CHARACTER_HEIGHT = 1.9
+
+export interface FieldCharacter {
+  feet(): Vec3
+  /** Apply one impact, including any splash, and return the HP actually lost. */
+  hurt(direct: number, blast: number): number
+}
+
 export interface FieldOptions {
+  /** Optional 90 m square floor, samples indexed by X then Z, both increasing. */
+  elevation?: Float32Array
   obstacles: readonly {
     x: number
     z: number
@@ -30,6 +42,7 @@ export interface FieldCastContext {
 export interface FieldWorld {
   readonly frame: WorldFrame
   readonly entityCount: number
+  attachCharacter(character: FieldCharacter): void
   step(): WorldFrame
   reset(): void
   dispose(): void
@@ -38,7 +51,14 @@ export interface FieldWorld {
 
 // Copy once, before creating any WASM objects. Reset uses these same spawn points.
 export function copyFieldOptions(options: FieldOptions): FieldOptions {
+  const elevation = options.elevation?.slice()
+  if (elevation) {
+    const side = Math.sqrt(elevation.length)
+    if (!Number.isInteger(side) || side < 2 || side > 257) throw new Error('无效的地形网格')
+    for (const value of elevation) scalar(value, '地形高度', -45, 45)
+  }
   return {
+    elevation,
     obstacles: options.obstacles.map(o => ({
       x: scalar(o.x, '建筑 X 坐标', -96, 96),
       z: scalar(o.z, '建筑 Z 坐标', -96, 96),

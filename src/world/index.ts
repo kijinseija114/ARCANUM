@@ -3,22 +3,32 @@ import { BUILTINS } from '../contracts/builtins'
 import { DEFAULT_BUDGET } from '../contracts/runtime'
 import { vec3 } from '../contracts/values'
 import type { EntityHandle, Value, Vec3 } from '../contracts/values'
-import type { HostAPI, HostName, SceneBody, Simulation, WorldEffect, WorldFrame } from '../contracts/world'
-import { DT, MAX_FORCE, MAX_SPEED, SCENE, canControl, checkSpawnDensity, movingTarget, snapshot, spawn } from './arena'
+import { chargeAmount, MAX_CHARGE, type HostAPI, type HostName, type MeteredAction,
+  type SceneBody, type Simulation, type WorldEffect, type WorldFrame } from '../contracts/world'
+import { DT, MAX_FORCE, MAX_SPEED, SCENE, canControl, checkSpawnDensity, enableCharacterContact,
+  movingTarget, sceneRole, snapshot, spawn } from './arena'
 import type { Body } from './arena'
 import { Constraints } from './constraints'
-import { collectContacts } from './contacts'
-import { copyFieldOptions, type FieldCastContext, type FieldOptions, type FieldWorld } from './field'
+import { collectContacts, sweepTerrain } from './contacts'
+import { CHARACTER_HEIGHT, copyFieldOptions, type FieldCastContext, type FieldCharacter, type FieldOptions,
+  type FieldWorld } from './field'
 import { copy, handle, limitMagnitude, particles, scalar, shape, tint, vector } from './guards'
+import { hit, MagicLedger, motion } from './magic'
 import { querySphere, raycast } from './queries'
 
-export type { FieldCastContext, FieldOptions, FieldWorld } from './field'
+export type { FieldCastContext, FieldCharacter, FieldOptions, FieldWorld } from './field'
 
 const ARITY = new Map(BUILTINS.filter(b => b.kind === 'host').map(b => [b.name, b.params.length]))
 const MAX_EFFECTS = 1024
 const MAX_BODIES = DEFAULT_BUDGET.entities
 let initialization: Promise<void> | undefined
 let nextGeneration = 1
+
+function characterCenter(character: FieldCharacter) {
+  const p = vector(character.feet(), 96)
+  // Match Rapier's precision so standing still gives zero relative velocity.
+  return vec3(Math.fround(p.x), Math.fround(p.y + CHARACTER_HEIGHT / 2), Math.fround(p.z))
+}
 
 export async function createWorld(): Promise<Simulation> {
   await (initialization ??= RAPIER.init())
@@ -34,6 +44,7 @@ export async function createFieldWorld(options: FieldOptions): Promise<FieldWorl
 interface Cast extends FieldCastContext {
   owned: Set<Body>
   forces: Map<Body, Vec3>
+  ledger: MagicLedger
   finishing: boolean
 }
 
@@ -45,8 +56,11 @@ class MagicWorld implements FieldWorld {
   private readonly colliders = new Map<number, Body>()
   private readonly casts = new Map<number, Cast>()
   private readonly summoned = new Map<Body, Cast>()
+  private avatar?: Body & { character: FieldCharacter }
+  private readonly awaitingExit = new Set<Body>()
   private readonly effectOwners = new WeakMap<WorldEffect, Cast>()
   private readonly netForces = new Map<Body, Vec3>()
+  private ledger!: MagicLedger
   private effects: WorldEffect[] = []
   private last!: WorldFrame
   private serial = 0
@@ -60,18 +74,21 @@ class MagicWorld implements FieldWorld {
 
   get frame() { return this.last }
   get entityCount() { return this.summoned.size }
+  get magic() { return this.ledger.snapshot() }
 
   private initialize() {
     this.generation = nextGeneration++
     this.serial = 0
     this.tick = 0
+    this.ledger = new MagicLedger()
     this.physics = new RAPIER.World(vec3(0, -9.81, 0))
     this.physics.timestep = DT
     this.physics.maxCcdSubsteps = 2
     this.queue = new RAPIER.EventQueue(true)
     this.constraints = new Constraints(this.physics)
     if (this.field) {
-      this.add('floor', 'Stone', vec3(0, -0.4, 0), { halfX: 45, halfZ: 45, height: 0.8 })
+      const { elevation } = this.field
+      this.add('floor', 'Stone', vec3(0, elevation ? 0 : -0.4, 0), { halfX: 45, halfZ: 45, height: 0.8, elevation })
       for (const o of this.field.obstacles) {
         this.add('obstacle', 'Stone', vec3(o.x, o.height / 2, o.z), o)
       }
@@ -82,12 +99,12 @@ class MagicWorld implements FieldWorld {
     } else {
       for (const spec of SCENE) this.add(...spec)
     }
-    this.last = { tick: 0, bodies: this.snapshotBodies(), effects: [], collisions: [] }
+    this.last = { tick: 0, bodies: this.snapshotBodies(), effects: [], collisions: [], magic: this.magic }
   }
 
   private add(...spec: typeof SCENE[number]) {
-    // Terrain is inserted first. Reserve 0 for the ground and negative IDs for buildings.
-    const id = spec[0] === 'obstacle' ? -this.bodies.size : this.serial++
+    // Keep the ground at 0 and internal colliders out of the scene's ID sequence.
+    const id = spec[0] === 'obstacle' || spec[0] === 'character' ? -this.bodies.size : this.serial++
     const entity: EntityHandle = Object.freeze({ kind: 'Entity', id, generation: this.generation })
     const body = spawn(this.physics, entity, ...spec)
     this.bodies.set(entity.id, body)
@@ -101,6 +118,7 @@ class MagicWorld implements FieldWorld {
     cast.forces.delete(body)
     cast.owned.delete(body)
     this.summoned.delete(body)
+    this.awaitingExit.delete(body)
     this.bodies.delete(body.handle.id)
     this.colliders.delete(body.collider.handle)
     this.physics.removeRigidBody(body.rigid)
@@ -109,9 +127,13 @@ class MagicWorld implements FieldWorld {
   private snapshotBodies(): SceneBody[] {
     const result: SceneBody[] = []
     for (const body of this.bodies.values()) {
-      if (body.role === 'floor' || body.role === 'obstacle') continue
+      if (!sceneRole(body.role)) continue
       const item = snapshot(body)
-      if (this.field && body.role === 'summoned') item.castId = this.summoned.get(body)!.id
+      if (body.role === 'summoned') {
+        const cast = this.summoned.get(body)!
+        cast.ledger.observe(item.momentum!)
+        if (this.field) item.castId = cast.id
+      }
       result.push(item)
     }
     return result
@@ -149,6 +171,21 @@ class MagicWorld implements FieldWorld {
     this.effects.push(effect)
   }
 
+  attachCharacter(character: FieldCharacter) {
+    this.assertOpen()
+    if (!this.field || this.avatar) throw new Error('当前世界无法再加入角色')
+    const body = this.add('character', 'Stone', characterCenter(character))
+    this.avatar = Object.assign(body, { character })
+    for (const summon of this.summoned.keys()) this.prepareCharacterContact(summon)
+  }
+
+  private prepareCharacterContact(body: Body) {
+    const actor = this.avatar
+    if (actor && !enableCharacterContact(body, actor, characterCenter(actor.character))) {
+      this.awaitingExit.add(body)
+    }
+  }
+
   openCast(context: FieldCastContext): HostAPI {
     this.assertOpen()
     const { id, origin, aim, caster, ground } = context
@@ -156,22 +193,66 @@ class MagicWorld implements FieldWorld {
     if (typeof caster !== 'function' || typeof ground !== 'boolean') throw new TypeError('施法上下文无效')
     const cast: Cast = {
       id, origin: vector(origin), aim: vector(aim), caster, ground,
-      owned: new Set(), forces: new Map(), finishing: false,
+      owned: new Set(), forces: new Map(), ledger: new MagicLedger(this.ledger), finishing: false,
     }
     this.casts.set(id, cast)
     // A reused display ID never revives an old host, even after a reset.
     const active = () => this.casts.get(id) === cast && (!this.field || !cast.finishing)
+    const assertActive = () => {
+      this.assertOpen()
+      if (!active()) throw new Error('施法句柄已失效')
+    }
     return {
       get entityCount() { return cast.owned.size },
+      get magic() { return cast.ledger.snapshot() },
       isAlive: entity => active() && this.valid(entity),
+      quoteMana: (name, entity, input) => {
+        assertActive()
+        return this.metered(cast, name, entity, input, false)
+      },
       call: (name, args) => {
-        this.assertOpen()
-        if (!active()) throw new Error('施法句柄已失效')
+        assertActive()
         return this.invoke(cast, name, args)
       },
       clearCast: () => { if (active()) this.cancel(cast) },
       finishCast: () => { if (active()) cast.finishing = true },
     }
+  }
+
+  private metered(cast: Cast, name: MeteredAction, entity: Value, input: Value, commit: boolean) {
+    if (name === 'charge') {
+      const body = this.resolve(entity)
+      if (!cast.owned.has(body)) throw new Error('只能为本次施法召唤的实体注能')
+      const mana = chargeAmount(input)
+      if (body.charge + mana > MAX_CHARGE) throw new RangeError(`单个召唤物储量最多 ${MAX_CHARGE} MP`)
+      if (commit) {
+        body.charge += mana
+        cast.ledger.charge(mana)
+      }
+      return mana
+    }
+    const body = this.controlled(cast, entity)
+    const { command, mana, base, momentum } = motion(body, name, vector(input), cast.forces.get(body))
+    if (name === 'apply_impulse') this.reserveEffect()
+    if (!commit) return mana
+    if (name === 'apply_force') {
+      cast.forces.set(body, command)
+    } else if (name === 'apply_impulse') {
+      body.rigid.applyImpulse(command, true)
+      this.limitSpeed(body)
+      this.emit(cast, {
+        type: 'impulse', position: copy(body.position), color: body.color,
+        strength: Math.hypot(command.x, command.y, command.z),
+      })
+    } else {
+      body.rigid.setLinvel(command, true)
+    }
+    if (body.role === 'summoned') {
+      body.motionPaid += mana
+      body.motionCredit += mana - base
+      cast.ledger.observe(momentum, Math.max(0, mana - base))
+    }
+    return mana
   }
 
   // VM instruction order is the commit order. Only forces and visual effects
@@ -201,6 +282,15 @@ class MagicWorld implements FieldWorld {
         return copy(this.resolve(a).position)
       case 'velocity_of':
         return copy(this.resolve(a).rigid.linvel())
+      case 'momentum_of': {
+        const { rigid, mass } = this.resolve(a)
+        const v = rigid.linvel()
+        return vec3(mass * v.x, mass * v.y, mass * v.z)
+      }
+      case 'charge_of':
+        return BigInt(this.resolve(a).charge)
+      case 'damage_of':
+        return this.resolve(a).damage
       case 'summon': {
         if (this.entityCount >= MAX_BODIES) throw new Error(`召唤实体数量已达上限 ${MAX_BODIES}`)
         this.reserveEffect()
@@ -209,6 +299,7 @@ class MagicWorld implements FieldWorld {
         const body = this.add('summoned', kind, site)
         cast.owned.add(body)
         this.summoned.set(body, cast)
+        this.prepareCharacterContact(body)
         this.emit(cast, { type: 'summon', position: copy(body.position), color: body.color, strength: body.size })
         return body.handle
       }
@@ -220,26 +311,11 @@ class MagicWorld implements FieldWorld {
         this.removeSummon(body)
         return
       }
-      case 'apply_force': {
-        const body = this.controlled(cast, a)
-        const force = vector(b), prior = cast.forces.get(body)
-        cast.forces.set(body, prior ? vec3(prior.x + force.x, prior.y + force.y, prior.z + force.z) : force)
-        return
-      }
-      case 'apply_impulse': {
-        const body = this.controlled(cast, a)
-        const impulse = limitMagnitude(vector(b), 80)
-        this.reserveEffect()
-        body.rigid.applyImpulse(impulse, true)
-        this.limitSpeed(body)
-        this.emit(cast, {
-          type: 'impulse', position: copy(body.position), color: body.color,
-          strength: Math.hypot(impulse.x, impulse.y, impulse.z),
-        })
-        return
-      }
+      case 'apply_force':
+      case 'charge':
+      case 'apply_impulse':
       case 'set_velocity':
-        this.controlled(cast, a).rigid.setLinvel(limitMagnitude(vector(b), MAX_SPEED), true)
+        this.metered(cast, name, a, b, true)
         return
       case 'query_sphere':
         return querySphere(this.bodies.values(), vector(a, 128), scalar(b, '查询半径', 0, 128), cast.owned)
@@ -282,6 +358,13 @@ class MagicWorld implements FieldWorld {
   step(): WorldFrame {
     this.assertOpen()
     const tick = ++this.tick
+    const actor = this.avatar
+    if (actor) {
+      const next = characterCenter(actor.character)
+      const p = actor.position
+      actor.rigid.setNextKinematicTranslation(next)
+      actor.incoming = vec3((next.x - p.x) / DT, (next.y - p.y) / DT, (next.z - p.z) / DT)
+    }
     for (const body of this.bodies.values()) {
       if (body.dynamic) body.incoming = copy(body.rigid.linvel())
       if (body.role === 'moving') {
@@ -302,12 +385,24 @@ class MagicWorld implements FieldWorld {
     }
     for (const [body, force] of this.netForces) body.rigid.addForce(limitMagnitude(force, MAX_FORCE), true)
     this.physics.step(this.queue)
+    if (this.field?.elevation) sweepTerrain(this.physics, this.bodies.get(0)!, this.summoned.keys())
+    if (actor) for (const body of this.awaitingExit) {
+      if (enableCharacterContact(body, actor)) this.awaitingExit.delete(body)
+    }
     // Rapier user forces persist until reset. A spell force lasts exactly dt.
     for (const body of this.netForces.keys()) body.rigid.resetForces(false)
     this.netForces.clear()
-    const { collisions, impacts, droppedCollisions } = collectContacts(this.physics, this.queue, this.colliders)
+    const { collisions, impacts, droppedCollisions } = collectContacts(this.physics, this.queue, this.colliders,
+      (source, target, event) => {
+        const cast = this.summoned.get(source)!
+        const blast = hit(source, target, event, this.bodies.values(), cast.ledger)
+        if (blast) {
+          if (this.field) blast.castId = cast.id
+          this.emit(cast, blast)
+        }
+      })
     for (const body of this.bodies.values()) {
-      if (body.role === 'moving' || body.dynamic) body.position = copy(body.rigid.translation())
+      if (body.role === 'moving' || body === actor || body.dynamic) body.position = copy(body.rigid.translation())
       if (!body.dynamic) continue
       this.limitSpeed(body)
       const { x, y, z } = body.position
@@ -333,7 +428,7 @@ class MagicWorld implements FieldWorld {
     }
     this.last = {
       tick, bodies: this.snapshotBodies(), effects: this.effects.concat(impacts),
-      collisions, droppedCollisions,
+      collisions, droppedCollisions, magic: this.magic,
     }
     this.effects = []
     return this.last
@@ -352,7 +447,7 @@ class MagicWorld implements FieldWorld {
     if (!this.field) {
       this.effects = []
       this.queue.clear()
-      this.last = { tick: this.tick, bodies: this.snapshotBodies(), effects: [], collisions: [] }
+      this.last = { tick: this.tick, bodies: this.snapshotBodies(), effects: [], collisions: [], magic: this.magic }
       return
     }
     // Preserve the previous step's collisions. Other VMs may still consume them.
@@ -372,6 +467,8 @@ class MagicWorld implements FieldWorld {
     }
     this.casts.clear()
     this.summoned.clear()
+    this.avatar = undefined
+    this.awaitingExit.clear()
     this.netForces.clear()
     this.colliders.clear()
     this.bodies.clear()
@@ -382,14 +479,17 @@ class MagicWorld implements FieldWorld {
 
   reset() {
     this.assertOpen()
+    const character = this.avatar?.character
     this.free()
     this.initialize()
+    if (character) this.attachCharacter(character)
   }
 
   dispose() {
     if (this.disposed) return
     this.disposed = true
     this.free()
+    this.ledger = new MagicLedger()
     this.last = { tick: 0, bodies: [], effects: [], collisions: [] }
   }
 }
@@ -409,6 +509,7 @@ class Laboratory extends MagicWorld implements Simulation {
 
   get focus() { return this.crystal }
   isAlive(entity: EntityHandle) { return this.host.isAlive(entity) }
+  quoteMana(name: MeteredAction, entity: EntityHandle, input: Value) { return this.host.quoteMana!(name, entity, input) }
   call(name: HostName, args: readonly Value[]) { return this.host.call(name, args) }
   finishCast() { this.host.finishCast!() }
   clearCast() { this.host.clearCast() }

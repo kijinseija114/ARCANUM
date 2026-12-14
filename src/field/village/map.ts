@@ -7,6 +7,8 @@ export interface Obstacle {
   height: number
   yaw?: number
 }
+/** Ceiling in the camera's path, with a walkable gap below it. */
+export type Overhang = Obstacle & { base: number }
 
 function site(x: number, z: number, halfX: number, halfZ: number, height: number, yaw: number) {
   return { x, z, halfX, halfZ, height, yaw }
@@ -61,10 +63,11 @@ export const obstacles: Obstacle[] = [
 
 // The forest, gate and high banks are outside the walkable square. Retract
 // the camera before they enter the line of sight, without blocking spells.
-export const cameraObstacles: Obstacle[] = [
-  ...obstacles,
-  site(0, -23.7, 24, .1, 7.6, 0),
-  site(0, 23.7, 24, .1, 7.6, 0),
-  site(-23.7, 0, .1, 24, 7.6, 0),
-  site(23.7, 0, .1, 24, 7.6, 0),
-]
+export function cameraBoundary(edge: number): Obstacle[] {
+  return [-1, 1].flatMap(s => [
+    site(0, s * (edge + 1.7), edge + 2, .1, 7.6, 0),
+    site(s * (edge + 1.7), 0, .1, edge + 2, 7.6, 0),
+  ])
+}
+export const boundary = cameraBoundary(22)
+export const cameraObstacles = [...obstacles, ...boundary]

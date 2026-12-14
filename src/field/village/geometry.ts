@@ -4,6 +4,7 @@ import { tau } from './paint'
 export type Point = [number, number, number]
 export type Patch = [number, number, number, number]
 export type Ink = number | T.Color
+export type Halo = { point: Point; radius: number; color: number; pool: number }
 export const white: Patch = [2036, 1012, 8, 8]
 
 const rgb = new T.Color()
@@ -18,6 +19,12 @@ export function tint(color: Ink, value: number) {
 // atlas let a whole building, including its trim, use a single draw call.
 export class Masonry {
   constructor(readonly low = false) { }
+  readonly halos: Halo[] = []
+
+  // Local to the current building, so lights follow edits to its placement.
+  glow(x: number, y: number, z: number, radius: number, color: number, pool = 0) {
+    this.halos.push({ point: this.point(x,y,z), radius, color, pool })
+  }
 
   private xyz: number[] = []
   private st: number[] = []
@@ -105,16 +112,21 @@ export class Masonry {
   }
 
   add(parent: T.Object3D, material: T.Material) {
+    const mesh = this.mesh(material)
+    parent.add(mesh)
+    return mesh.geometry
+  }
+
+  mesh<M extends T.Material>(material: M) {
     const g = new T.BufferGeometry()
     g.setAttribute('position', new T.Float32BufferAttribute(this.xyz, 3))
     g.setAttribute('color', new T.Float32BufferAttribute(this.rgb, 3))
     g.setAttribute('uv', new T.Float32BufferAttribute(this.st, 2))
     g.setIndex(this.indices)
-    parent.add(new T.Mesh(g, material))
     this.xyz = []
     this.st = []
     this.rgb = []
     this.indices = []
-    return g
+    return new T.Mesh(g, material)
   }
 }

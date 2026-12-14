@@ -86,6 +86,30 @@
 .edge-list button:hover { background: #263b54; }
 .edge-list button small { font-size: 10px; color: var(--muted); }
 .inspect-empty { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 26px 10px; }
+.debug-momentum { container-type: inline-size; }
+.momentum-stats, .momentum-hits, .momentum-body, .momentum-hint { margin: 0; padding-inline: 6px; }
+.momentum-stats {
+  display: grid; grid-template-columns: 1.4fr repeat(7, minmax(0, 1fr)); gap: 5px 10px;
+  padding-bottom: 6px; border-bottom: 1px solid var(--line-soft);
+}
+.momentum-stats dt, .momentum-hits dt, .momentum-hint { color: var(--muted); font-family: var(--sans); }
+.momentum-stats dd, .momentum-hits dd { margin: 0; color: var(--ink); }
+.momentum-stats dd { font-weight: 500; overflow-wrap: anywhere; }
+.momentum-stats > div:first-child dd { color: var(--blue); }
+.momentum-stats > div:last-child dd, .momentum-hits dd { color: var(--gold); }
+.momentum-hits, .momentum-body { display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 16px; }
+.momentum-body { padding-block: 5px 3px; }
+.momentum-hits div { display: flex; gap: 6px; }
+@container (max-width: 710px) {
+  .momentum-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@container (max-width: 500px) {
+  .momentum-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding-block: 6px 14px; }
+  .momentum-body { gap: 6px 14px; padding-block: 14px; }
+  .momentum-body b { flex-basis: 100%; }
+  .momentum-hits { display: grid; border-top: 1px solid var(--line-soft); padding-block: 10px; gap: 7px; }
+  .momentum-hits div { justify-content: space-between; }
+}
 @container (max-width: 320px) {
   .rune-panel .panel-head { padding-left: 13px; padding-right: 7px; }
   .rune-panel .head-tools { gap: 1px; }

@@ -130,9 +130,36 @@ spell Halo(target: Entity) {
 
 `parallel for` 同时支持整数范围和数组。每次迭代建立独立任务，父任务在循环后等待全部直接子任务结束。可以用 `return;` 提前结束一个迭代任务。任务和回调各自按值捕获实际用到的外层变量，最多 32 个。数组会复制，实体句柄仍指向同一场景中的实体。修改捕获的局部变量不会写回父任务。
 
-`on_collision(entity, |e| { … })` 订阅碰撞，也可以写成 `entity.on_collision(|e| release(Impulse, e));`。后续物理步的事件会触发新任务。`e.entity` 是订阅对象，`e.other` 是碰撞对方，`e.point` 是接触点，`e.normal` 是从对方指向订阅对象的法线，`e.speed` 是相对速度标量。`release(Impulse, e)` 先检查 `is_dynamic(e.other)`，再向对方施加 `-e.normal * e.speed` 的冲量。
+`on_collision(entity, |e| { … })` 订阅碰撞，也可以写成 `entity.on_collision(|e| release(Impulse, e));`。后续物理步的事件会触发新任务。`e.entity` 是订阅对象，`e.other` 是碰撞对方，`e.point` 是接触点，`e.normal` 是从对方指向订阅对象的法线，`e.speed` 是碰撞求解前相对速度在法线方向上的绝对值。`release(Impulse, e)` 先检查 `is_dynamic(e.other)`，再向对方施加 `-e.normal * e.speed` 的冲量。
 
 `unsubscribe(entity)` 取消该实体的所有碰撞订阅。销毁实体也会清理它的订阅。如果入口已经返回，但仍有订阅或存活的召唤实体，模拟会继续运行并计费。
+
+## 动量、注能和伤害
+
+在法术库打开[星爆术](../src/examples/CometBurst.arc)，按 **F5** 施法，再看调试器的「动量与伤害」。光球会在起点停留 24 步，飞向中心晶体，再于发射 72 步后消散。每次只改 `speed` 或 `energy` 其中一项，能保持光球的维持费用相同。
+
+下表记录自由试验场的实测结果。伤害取决于命中位置、碰撞速度和周围目标的分布。
+
+| 初速（m/s） | 注能（MP） | 峰值动量（kg·m/s） | 总耗魔（MP） | 爆炸半径 | 受伤目标数 | 总伤害 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 0 | 2 | 134 | 无 | 1 | 1.66 |
+| 24 | 0 | 6 | 138 | 无 | 1 | 16.91 |
+| 24 | 256 | 6 | 394 | 5 m | 4 | 199.41 |
+| 24 | 400 | 6 | 538 | 6 m | 7 | 460.66 |
+
+### 发射时预付多少法力
+
+`momentum_of(orb)` 返回质量乘以速度的向量，用 `length(momentum_of(orb))` 读取大小。同一召唤物的 `set_velocity`、`apply_impulse` 和 `apply_force` 共用预付额。三种操作的基础费用分别是 1、4 和 1 MP。每次调用后，合计应付 `max(累计基础费用, 1 + ceil(历次操作产生的最大动量))` MP。施力时计入本步合力预计产生的动量。虚拟机只收取尚未支付的差额。
+
+例如，给静止的 `Light` 设置 24 m/s 的速度会扣 7 MP，其中 6 MP 记作「发射预付」。随后给同一光球转向时，能用预付额抵扣费用。「执行追踪」列出每条指令的实际扣费。「总耗魔」已包含预付、注能、召唤和维持等费用。
+
+### 注能与命中
+
+`charge(orb, 400)` 会立即扣除 400 MP，也可以写成 `orb.charge(mana: 400)`。只能为本次施法召唤的实体注能。每次传入正整数，单体当前储量最多 1024 MP。示例的 `energy = 0` 会跳过调用，直接调用 `charge(orb, 0)` 会报错。可以用 `charge_of(orb)` 检查剩余储量。
+
+召唤物撞上晶体、测试物或靶标会造成直击伤害。正面命中的速度越高，直击伤害越大。带储能的召唤物在下一次接触开始时会自动释放全部储量，即使先碰到地面也会爆炸，无需注册回调。注能越多，爆炸半径和中心伤害越大。离接触点越远，范围伤害越小。直接命中的目标可以同时受到两种伤害。
+
+用 `damage_of(target)` 查询目标的累计承伤。工坊每次重新施法或重置世界会清空统计。点击场景实体可查看它的当前速度、动量、储能和承伤。单步调试时，指令执行即扣费，场景统计在物理步结束时更新。详见[魔法与物理](MAGIC_PHYSICS.md)。
 
 ## 内置函数速查
 
@@ -143,12 +170,16 @@ spell Halo(target: Entity) {
 | `summon(kind, position)` | `Entity` | 32 | 召唤实体，存活期间每步另付 1 MP |
 | `destroy(entity)` | `Void` | 0 | 销毁本次施法召唤的实体 |
 | `position_of(entity)`、`velocity_of(entity)` | `Vec3` | 0 | 读取位置或线速度 |
+| `momentum_of(entity)` | `Vec3` | 0 | 读取线动量，单位为 kg·m/s |
+| `charge(entity, mana)` | `Void` | `mana` | 为自己的召唤物注能，参数类型为 `Int` |
+| `charge_of(entity)` | `Int` | 0 | 读取剩余储量，单位为 MP |
+| `damage_of(entity)` | `Float` | 0 | 读取目标在当前世界中的累计承伤 |
 | `is_alive(entity)`、`is_dynamic(entity)` | `Bool` | 0 | 检查句柄有效性或实体能否受力 |
 | `query_sphere(center, radius)` | `Array<Entity>` | 1 | 查询球内的可控动态实体 |
 | `raycast(origin, direction, distance)` | `Entity` | 1 | 获取射线的首个命中，用 `is_alive` 判断是否命中 |
-| `apply_force(entity, force)` | `Void` | 1 | 施加当前物理步的力 |
-| `apply_impulse(entity, impulse)` | `Void` | 4 | 施加瞬时冲量 |
-| `set_velocity(entity, velocity)` | `Void` | 1 | 设置速度 |
+| `apply_force(entity, force)` | `Void` | 基础 1 | 施加当前物理步的力，召唤物按合力预计产生的动量预付 |
+| `apply_impulse(entity, impulse)` | `Void` | 基础 4 | 施加瞬时冲量，召唤物按动量预付 |
+| `set_velocity(entity, velocity)` | `Void` | 基础 1 | 设置速度，召唤物按动量预付 |
 | `set_gravity(entity, scale)` | `Void` | 1 | 设置重力倍率 |
 | `set_color(entity, color)` | `Void` | 1 | 设置颜色 |
 | `attach_constraint(entity, anchor, length)` | `Void` | 8 | 连接两个实体 |

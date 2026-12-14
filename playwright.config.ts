@@ -14,8 +14,8 @@ export default defineConfig({
   // Each WebGL scene gets its own browser process, including a fresh GPU
   // service. The village suite also exercises switching scenes in one tab.
   projects: [
-    { name: 'workbench', testIgnore: '**/village.spec.ts' },
-    { name: 'village', testMatch: '**/village.spec.ts' },
+    { name: 'workbench', testIgnore: ['**/village.spec.ts', '**/atlas.spec.ts'] },
+    { name: 'village', testMatch: ['**/village.spec.ts', '**/atlas.spec.ts'] },
   ],
   timeout: 65_000,
   expect: { timeout: 12_000 },

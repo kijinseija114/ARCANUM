@@ -1,6 +1,6 @@
 import * as T from 'three'
 import type { Color, Vec3, WorldFrame } from '../../contracts'
-import { batch, commit, randomStream } from '../../rendering/shared'
+import { batch, commit, explosionScale, randomStream, reducedMotion } from '../../rendering/shared'
 import { emit, linear, luminous, type Lighting } from './lighting'
 import { createSparks } from './sparks'
 import type { BodyTrace } from './trails'
@@ -79,7 +79,7 @@ export function createEffects(scene: T.Scene, low: boolean, lighting: Lighting) 
   const random = randomStream(197)
   const pool = Array.from({ length: capacity }, () => ({
     origin: new T.Vector3(), rotation: new T.Quaternion(), color: new T.Color(),
-    start: -1, life: 1, gain: 1, halo: 1, wave: 0, sigil: false,
+    start: -1, life: 1, gain: 1, halo: 1, wave: 0, sigil: false, explosion: false,
   }))
   const rgb = new T.Color(), direction = new T.Vector3()
   const sigils = 4
@@ -97,6 +97,7 @@ export function createEffects(scene: T.Scene, low: boolean, lighting: Lighting) 
     p.halo = halo
     p.wave = wave
     p.sigil = sigil
+    p.explosion = false
     return p
   }
   function release(origin: Vec3, aim: Vec3, ground: boolean, tint: Color, now: number) {
@@ -113,7 +114,7 @@ export function createEffects(scene: T.Scene, low: boolean, lighting: Lighting) 
     let pending = frame.effects.length
     let budget = Math.max(pending, low ? 640 : 1250)
     const density = Math.min(1, Math.sqrt(12 / Math.max(1, frame.effects.length)))
-    for (const { type, position, color, strength } of frame.effects) {
+    for (const { type, position, color, strength, radius } of frame.effects) {
       pending--
       if (strength <= 0) continue
       const q = strength
@@ -140,6 +141,13 @@ export function createEffects(scene: T.Scene, low: boolean, lighting: Lighting) 
         speed = (start ? 1.24 : 2.65) + q
         gravity = start ? -.66 : .38
         pulse(position, rgb, now, .55, (start ? .57 : .91) * density, .94 + q, .43 + q * 2.94)
+      } else if (type === 'explosion') {
+        const reach = radius ?? 0
+        n = reducedMotion?.matches ? 0 : Math.ceil((26 + 10 * reach) * density * (low ? .5 : 1))
+        speed = reach * 1.4
+        ttl = 1.1
+        size = .21
+        pulse(position, rgb, now, .96, 1.14 * density, .85 + .44 * reach, reach / .87).explosion = true
       } else {
         const weight = Math.min(1.65, .32 * Math.sqrt(q))
         n = Math.ceil(weight * 22 * density)
@@ -150,7 +158,7 @@ export function createEffects(scene: T.Scene, low: boolean, lighting: Lighting) 
       }
       if (n > 0) {
         // Give every emission a visible sample before spending the rest on
-        // larger bursts. The world caps a step at 1024 effects + 256 impacts.
+        // larger bursts, including any explosions at the end of the queue.
         n = Math.min(budget - pending, n)
         sparks.burst(position, rgb, now, n, speed, ttl, gravity, size)
         budget -= n
@@ -179,7 +187,7 @@ export function createEffects(scene: T.Scene, low: boolean, lighting: Lighting) 
       lighting.flare(p.origin, p.color, r, power * (1 - t), t * .46)
       if (p.origin.y < 6) lighting.pool(p.origin, p.color, r, .38 * power / (1 + p.origin.y))
       if (p.wave) {
-        const radius = .09 + p.wave * (1 - Math.pow(1 - t, 3))
+        const radius = p.explosion ? p.wave * explosionScale(t) : .09 + p.wave * (1 - Math.pow(1 - t, 3))
         waves.add(p.origin, p.rotation, p.color, radius, power, t, p.sigil)
       }
     }

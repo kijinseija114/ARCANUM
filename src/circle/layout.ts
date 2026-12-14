@@ -1,5 +1,5 @@
 import type { IRScope } from '../contracts'
-import { decode } from './graph'
+import { DecodedCircle } from './graph'
 import type { MagicCircle, RuneEdge, RuneNode, RunePort } from './model'
 
 export const TAU = Math.PI * 2
@@ -55,8 +55,8 @@ function contacts(ports: RunePort[], a: number, size: number, input: boolean) {
 // Allocate long circumferences to busy scopes. Within each ring, follow next
 // edges from each block head, with an extra gap at block boundaries. Layout
 // does not depend on the incidental order of nodes in the serialized file.
-export function layout(graph: MagicCircle) {
-  const ir = decode(graph)
+export function layout(input: MagicCircle | DecodedCircle) {
+  const { graph, ir } = input instanceof DecodedCircle ? input : new DecodedCircle(input)
   const source = new Map(graph.nodes.map(n => [n.id, n]))
   const rings: Ring[] = ir.scopes.map(scope => ({ scope, radius: 0, nodes: [] }))
   const byScope = new Map(rings.map(r => [r.scope.id, r]))

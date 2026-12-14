@@ -1,0 +1,66 @@
+.v-hud .v-clock {
+  display: flex; align-items: center; gap: 10px; padding: 6px 9px 6px 12px; min-height: 32px;
+  background: linear-gradient(95deg, #151731ed, #20203be6 80%, #262841af);
+  border-left: 2px solid var(--brass); border-radius: 1px 10px 2px 1px; font-size: 12px;
+  white-space: nowrap; color: var(--brass);
+}
+.v-clock time { font: 500 14px/1 var(--mono); color: white; }
+.v-clock span { display: flex; align-items: center; gap: 4px; }
+.v-clock span + time { border-left: 1px solid var(--brass-edge); padding-left: 10px; }
+.v-hud .v-clock:hover { background-color: #60597e; }
+.v-dialog.v-page-calendar { width: min(480px, 94vw); }
+.v-almanac { font-size: 14px; }
+.v-almanac-now, .v-sun-hours, .v-almanac h3 {
+  display: flex; justify-content: space-between; align-items: center; gap: 10px;
+}
+.v-almanac-now > div { display: grid; gap: 4px; }
+.v-almanac-now time { font: 500 34px/1.2 var(--mono); color: white; }
+.v-almanac-now strong, .v-sun-hours span { display: flex; align-items: center; gap: 7px; }
+.v-almanac-now strong { font: 600 19px var(--serif); color: var(--brass); }
+.v-sun-hours { margin: 20px 0 26px; flex-wrap: wrap; font-size: 13px; color: #e6e6ff; }
+.v-sun-hours svg, .v-wait svg { color: var(--brass); }
+.v-sun-hours div { flex: 0 0 100%; background: #56649c; border-radius: 3px; height: 6px; position: relative; }
+.v-sun-hours i { position: absolute; height: 100%; background: linear-gradient(90deg,#fd9b80,#ffe5ab 50%,#f59989); }
+.v-sun-hours b {
+  position: absolute; top: 50%; width: 10px; height: 10px; transform: translate(-50%,-50%) rotate(45deg);
+  background: white; box-shadow: 0 0 0 2px #29274b, 0 0 9px #fff2bf;
+}
+.v-almanac h3 { font-size: 15px; font-weight: 600; color: var(--brass); }
+.v-almanac small, .v-almanac p { font-size: 12px; font-weight: 400; color: #d4d8f0; }
+.v-odds {
+  display: grid; grid-template-columns: repeat(5, 1fr); margin: 10px 0 20px; padding: 12px 0;
+  background-color: #12173370; border-radius: 6px; text-align: center;
+}
+.v-odds > div + div { border-left: 1px solid #e2d9ff29; }
+.v-odds dt { display: grid; justify-items: center; gap: 4px; color: #e3e7fa; font-size: 12px; }
+.v-odds dd { margin: 4px 0 0; font: 500 15px/1.3 var(--mono); }
+.v-wait { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 10px 0; }
+.v-wait button {
+  display: flex; flex-wrap: wrap; gap: 5px; align-content: center; padding: 10px 2px;
+  border: 1px solid #d9d4ff48; background: #4e547228; border-radius: 5px; font-size: 14px;
+}
+.v-wait small { flex-basis: 100%; }
+.v-wait button:nth-last-child(-n+2) { grid-column: span 2; }
+.v-wait button:hover { background: #ffffff12; border-color: var(--brass-edge); }
+.v-almanac p { line-height: 1.65; }
+@media (max-width: 900px), (max-height: 570px) {
+  .v-hud .v-clock { padding: 4px 6px; gap: 7px; font-size: 11px; min-height: 29px; }
+  .v-clock span + time { padding-left: 7px; font-size: 12px; }
+}
+@media (max-width: 585px) and (orientation: portrait) {
+  .v-hud .v-clock { margin-top: -7px; }
+}
+@media (max-width: 400px) {
+  .v-wait { gap: 5px; }
+  .v-wait button { font-size: 13px; gap: 3px; }
+  .v-wait button:nth-child(-n+4) svg { display: none; }
+  .v-wait small { font-size: 11px; }
+  .v-almanac-now span { font-size: 12px; }
+}
+@media (max-height: 630px) {
+  .v-almanac-now time { font-size: 27px; }
+  .v-sun-hours { margin: 11px 0 15px; }
+  .v-odds { padding: 8px 0; margin: 6px 0 12px; }
+  .v-wait { margin: 7px 0; }
+  .v-wait button { padding: 7px 2px; }
+}

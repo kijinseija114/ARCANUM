@@ -1,0 +1,35 @@
+.revision-shelf, .revision-pair { font-size: 13px; line-height: 1.6; color: var(--ink); }
+.revision-shelf > p { padding: 12px 0; }
+.revision-entry { padding: 10px 0; }
+.revision-entry + .revision-entry { border-top: 1px solid #b7bfee3d; }
+.revision-entry h3 { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 15px; font-size: 14px; }
+.revision-entry time, .revision-entry p, .revision-preview small { font-size: 12px; color: #b7c5dc; }
+.revision-pair { margin-top: 5px; }
+.revision-row, .revision-row span, .revision-row > div, .revision-preview > div {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+}
+.revision-row { padding-block: 4px; border-top: 1px solid #a5acc922; gap: 2px 12px; }
+.revision-row strong, .revision-preview strong { color: var(--gold); }
+.revision-row code { color: #b7c5dc; font-size: 12px; }
+.revision-row > div, .revision-preview strong + button { margin-left: auto; }
+.revision-pair button, .revision-shelf button {
+  min-height: 36px; padding-inline: 9px; border-radius: 5px; color: #bde9ff; gap: 5px;
+}
+.revision-pair button:enabled:hover, .revision-shelf button:enabled:hover { background: #a3c1fb17; }
+.revision-pair [role=alert], .revision-shelf [role=alert] { color: #ffb9ad; overflow-wrap: anywhere; }
+.revision-preview { min-width: 0; background: #090f20bb; padding: 8px 12px; border-radius: 6px; }
+.revision-preview strong { overflow-wrap: anywhere; }
+.revision-preview p { margin-top: 5px; font-size: 12px; color: #c5dded; }
+.revision-preview img { display: block; margin: 8px auto; width: min(100%, 29dvh, 275px); aspect-ratio: 1; object-fit: contain; }
+.revision-preview summary { cursor: pointer; padding: 7px 0; color: var(--gold); }
+.revision-preview pre {
+  max-height: min(32dvh, 285px); overflow: auto; margin: 6px 0 0; padding: 5px 0; user-select: text;
+  font: 12px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; scrollbar-width: thin;
+}
+@media (pointer: coarse), (max-width: 570px) {
+  .revision-pair button, .revision-shelf button { min-height: 44px; min-width: 44px; }
+}
+@media (max-width: 480px) {
+  .library-modal .modal-tabs { padding-inline: 9px; gap: 10px; justify-content: space-between; }
+  .library-modal .modal-tabs button { font-size: 12px; min-height: 44px; }
+}

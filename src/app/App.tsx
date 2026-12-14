@@ -1,29 +1,37 @@
 import {
   lazy, Suspense, useCallback, useEffect, useRef, useState,
-  type CSSProperties, type ChangeEvent,
+  type CSSProperties,
 } from 'react'
 import {
   AlertTriangle, Braces, CheckCircle2, ChevronLeft, FileCode2, Hexagon, PanelLeftClose, Plus, X,
 } from 'lucide-react'
 import { serialize } from '../circle'
 import type { Literal, SourceSpan } from '../contracts'
-import { examples, blankSource } from '../examples'
+import { examples, blankSource, momentumExample } from '../examples'
 import type { Inscription } from '../field/grimoire'
+import { chapters } from '../field/journey'
+import { destinationFor, isGlimmer } from '../field/objectives/glimmer'
 import type { EditorControl } from '../ide/CodeEditor'
 import { LanguageClient } from '../ide/language-service/client'
 import { toRange, type LspDiagnostic } from '../ide/language-service/protocol'
 import { Experiment, type Session } from './experiment'
-import { indexProgram, nodeAt, type Program } from './program'
+import type { Program } from './program'
+import { indexProgram, nodeAt } from './programIndex'
 import { download, library, type LibraryItem } from './storage'
+import { revisionActions } from './commissionRevisions'
 import { Debugger, type DebugTab } from './Debugger'
 import { RunePanel } from './RunePanel'
 import { ChallengesDialog, FilesDialog, GuideDialog, LibraryDialog, SaveDialog, type FileFormat } from './Dialogs'
 import { Resizer, StageOverlay, StatusBar, Toolbar, ViewSelector, type DialogName, type View } from './Workbench'
 import { IconButton, Sigil, message } from './ui'
+import { buildTravelEdit, planTravelEdit, type TravelEdit, type TravelHistory } from './travelEditing'
+import { parseTravelValue } from './travelParameters'
+import { TravelTuner, type TravelTunerProps, type WorkshopDestination, type WorkshopReturnIntent } from './TravelTuner'
 
 const CodeEditor = lazy(() => import('../ide/CodeEditor'))
 const Village = lazy(() => import('../field/Village'))
 interface Draft {
+  draftId: string
   name: string
   text: string
   kind: 'source' | 'graph'
@@ -31,8 +39,21 @@ interface Draft {
   modified: boolean
   title?: string
   id?: string
+  tuning?: TravelHistory
+  destination?: WorkshopDestination
 }
-const initial: Draft = { name: examples[0].name, text: examples[0].source, modified: false, kind: 'source' }
+interface Rewrite {
+  destination: WorkshopDestination
+  original: Draft
+  parent?: Draft
+  program: Program
+  diagnostics: LspDiagnostic[]
+}
+let nextDraft = 0
+const makeDraft = (doc: Omit<Draft, 'draftId'>): Draft => ({ draftId: String(++nextDraft), ...doc })
+const initial = makeDraft({ name: examples[0].name, text: examples[0].source, modified: false, kind: 'source' })
+const storageId = () => crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint8Array(16)),
+  byte => byte.toString(16).padStart(2, '0')).join('')
 const normalize = (source: string) => source.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
 
 export default function App() {
@@ -40,7 +61,10 @@ export default function App() {
   const [workshopStarted, setWorkshopStarted] = useState(!field)
   const fieldActive = useRef(field)
   const returnChapter = useRef(0)
-  const pendingEdit = useRef<Inscription | undefined>(undefined)
+  const pendingReturn = useRef<WorkshopReturnIntent | undefined>(undefined)
+  const [entry, setEntry] = useState<WorkshopReturnIntent>()
+  const pendingEdit = useRef<{ edit?: Inscription; destination: WorkshopDestination } | undefined>(undefined)
+  const [rewrite, setRewrite] = useState<Rewrite>()
   const canvas = useRef<HTMLCanvasElement>(null)
   const editor = useRef<EditorControl>(null)
   const input = useRef<HTMLInputElement>(null)
@@ -51,6 +75,7 @@ export default function App() {
   const [experiment, setExperiment] = useState<Experiment>()
   const [startupError, setStartupError] = useState('')
   const [busy, setBusy] = useState(true)
+  const [adjustment, setAdjustment] = useState<TravelTunerProps['adjustment']>()
   const [draft, setState] = useState<Draft>(initial)
   const current = useRef(draft)
   const setDraft = (next: Draft) => { current.current = next; setState(next) }
@@ -74,6 +99,7 @@ export default function App() {
   const graph = draft.kind === 'graph'
   const hasUnsavedEdits = draft.modified || (graph && !!backup.current?.modified)
   const dirty = !graph && draft.compiled !== draft.text
+  const parameter = !dirty && (graph || program?.travelParameter?.sourceSpan) ? program?.travelParameter : undefined
   const errors = diagnostics.filter(d => d.severity === 1).length
   const ready = !!(program && experiment && client && session)
   const active = session?.runtime.status === 'running'
@@ -89,8 +115,25 @@ export default function App() {
   useEffect(() => {
     const navigate = () => {
       const entering = location.hash === '#village'
-      if (!entering) setWorkshopStarted(true)
-      else setDialog(undefined)
+      // Only an explicit workshop action carries a commission across this
+      // transition. Direct links, history and refresh have no pending intent.
+      setEntry(entering ? pendingReturn.current : undefined)
+      pendingReturn.current = undefined
+      if (!entering) {
+        setWorkshopStarted(true)
+      }
+      else {
+        pendingEdit.current = undefined
+        setRewrite(undefined)
+        setDialog(undefined)
+        ++job.current
+        setAdjustment(undefined)
+        // A return intent is single-use. A later, ordinary chapter change
+        // must not leave a previous "return" action in either draft.
+        if (current.current.destination) setDraft({ ...current.current, destination: undefined })
+        if (backup.current?.destination) backup.current = { ...backup.current, destination: undefined }
+        setBusy(false)
+      }
       fieldActive.current = entering
       setField(entering)
     }
@@ -104,13 +147,56 @@ export default function App() {
     if (field) experiment?.suspendView()
   }, [field, experiment])
 
-  function leaveField(chapter: number, edit?: Inscription) {
-    pendingEdit.current = edit
+  function leaveField(chapter: number, edit?: Inscription, challenge?: WorkshopDestination) {
+    pendingReturn.current = undefined
+    setEntry(undefined)
+    const destination = challenge ?? { chapterId: chapters[chapter].id }
+    pendingEdit.current = edit || destination.variantId !== undefined ? { edit, destination } : undefined
     returnChapter.current = chapter
     history.replaceState(history.state, '', location.pathname + location.search)
     fieldActive.current = false
     setWorkshopStarted(true)
     setField(false)
+  }
+
+  async function returnToJourney({ destination, equip }: WorkshopReturnIntent) {
+    const index = chapters.findIndex(chapter => chapter.id === destination.chapterId)
+    if (index < 0 || ((destination.variantId !== undefined || destination.ruleVersion !== undefined) && !isGlimmer(destination))) {
+      flash('当前旅途版本尚不支持此委托，作品已留在工坊。', true)
+      return
+    }
+    if (isGlimmer(destination)) {
+      if (busy || adjustment || !rewrite || !isGlimmer(rewrite.destination)) return
+      // Validate the exact current document, including generic, hand-edited
+      // programs. A failed build stays editable with its original return path.
+      const doc = current.current
+      if (!await build(doc, true) || fieldActive.current || current.current.draftId !== doc.draftId) return
+    }
+    if (pendingReturn.current || location.hash === '#village') return
+    returnChapter.current = index
+    pendingReturn.current = { destination: destinationFor(chapters[index].id, destination), equip, restart: true }
+    location.hash = 'village'
+  }
+
+  function ordinaryTravel() {
+    if (!rewrite) { location.hash = 'village'; return }
+    void returnToJourney({ destination: { chapterId: rewrite.destination.chapterId }, restart: true, equip: 'recommended' })
+  }
+
+  function cancelRewrite() {
+    if (!rewrite) return
+    ++job.current
+    setBusy(false)
+    setRewrite(undefined)
+    install(rewrite.program, rewrite.original)
+    backup.current = rewrite.parent
+    setDiagnostics(rewrite.diagnostics)
+    if (rewrite.original.kind === 'source') client?.sync(rewrite.original.text)
+    setView(rewrite.original.kind === 'source' ? 'source' : 'runes')
+    setCode(true)
+    setRunes(true)
+    setExpand(undefined)
+    flash('已取消改写，恢复进入委托前的工坊原稿。')
   }
 
   useEffect(() => {
@@ -221,14 +307,21 @@ export default function App() {
   function install(next: Program, document: Draft, keepSelection = false) {
     if (!experiment) return
     experiment.load(next)
+    if (document.kind === 'source') backup.current = undefined
+    if (!document.modified && document.tuning && next.travelParameter) {
+      // A graph save may also have saved this source as an independent backup.
+      document = { ...document, tuning: { ...document.tuning, saved: next.travelParameter.value } }
+    }
     setProgram(next)
     setDraft(document)
+    setAdjustment(undefined)
     setNotice(undefined)
     if (!keepSelection) {
       setInspect(false)
       setSelected(undefined)
     }
-    setTab('log')
+    if (document.text === momentumExample.source) chooseTab('momentum')
+    else if (tab !== 'momentum' || document.draftId !== draft.draftId) setTab('log')
     if (document.kind === 'graph') setDiagnostics([])
   }
   function report(error: unknown) {
@@ -259,6 +352,8 @@ export default function App() {
       }))
       setDiagnostics(items)
       if (!result.program) {
+        setAdjustment(undefined)
+        backup.current = undefined
         if (experiment && active) experiment.stop()
         setDraft({ ...doc, compiled: undefined })
         chooseTab('diagnostics')
@@ -278,7 +373,7 @@ export default function App() {
       install(next, { ...doc, name: next.name, compiled: doc.text })
       return next
     } catch (err) {
-      report(err)
+      if (ticket === job.current && current.current === before) report(err)
     } finally {
       if (ticket === job.current) setBusy(false)
     }
@@ -296,18 +391,67 @@ export default function App() {
     } else flash('编译通过 · ' + compiled.graph.nodes.length + ' 枚符文')
   }
 
-  async function editConstant(id: string, literal: Literal) {
+  async function editTravel(edit: TravelEdit) {
+    if (!parameter || !program || !client || (busy && !adjustment?.pending)) return
+    const before = current.current
+    if (before !== draft) return
+    // Supersede the previous build even for an empty field, an invalid edit,
+    // undo, or a return to the currently installed value.
+    const ticket = ++job.current
+    const plan = planTravelEdit(parameter, edit, draft.modified, draft.tuning)
+    setNotice(undefined)
+    if (!plan) {
+      setBusy(false)
+      setAdjustment(edit.type === 'set' && parseTravelValue(parameter, edit.text) === undefined
+        ? { text: edit.text } : undefined)
+      if (!graph) client.sync(draft.text)
+      return
+    }
+    const input = String(plan.value)
+    setBusy(true)
+    setAdjustment({ text: input, pending: true })
+    try {
+      const result = await buildTravelEdit(client, program, graph ? undefined : before.text, plan.value)
+      if (ticket !== job.current || current.current !== before) return
+      install(indexProgram(result.program), {
+        ...before, modified: plan.modified, tuning: plan.history,
+        ...(result.text === undefined ? {} : { text: result.text, compiled: result.text }),
+      })
+      setDiagnostics([])
+      setSelected(parameter.nodeId)
+    } catch (error) {
+      if (ticket !== job.current || current.current !== before) return
+      if (!graph) client.sync(before.text)
+      setAdjustment({ text: input, error: message(error) })
+    } finally {
+      if (ticket === job.current) setBusy(false)
+    }
+  }
+
+  async function editGraph(edit?: { id: string; literal: Literal }) {
     if (!program || !client || dirty || busy) return
     const ticket = ++job.current
     setBusy(true)
     try {
-      const next = indexProgram(await client.link(program.graph, { id, literal }))
+      const next = indexProgram(await client.link(program.graph, edit))
       if (ticket !== job.current || current.current !== draft) return
       if (!graph) backup.current = draft
-      install(next, { kind: 'graph', name: next.name, text: '', modified: true, title: graph ? draft.title : undefined,
-        id: graph ? draft.id : undefined }, true)
-      setSelected(id)
-      flash('符文已重编译，施法将使用修改后的图。')
+      const doc = graph ? draft : makeDraft({ kind: 'graph', name: next.name, text: '', modified: false, destination: draft.destination })
+      const plan = parameter && edit?.id === parameter.nodeId && next.travelParameter
+        ? planTravelEdit(parameter, { type: 'set', text: String(edit.literal) }, doc.modified, doc.tuning) : undefined
+      install(next, { ...doc, modified: plan?.modified ?? !!edit, tuning: plan?.history }, !!edit)
+      if (edit) {
+        setSelected(edit.id)
+        flash('符文已重编译，施法将使用修改后的图。')
+      } else {
+        setView('runes')
+        setRunes(true)
+      }
+    } catch (error) {
+      if (ticket === job.current && current.current === draft) {
+        if (edit) throw error
+        report(error)
+      }
     } finally { if (ticket === job.current) setBusy(false) }
   }
 
@@ -322,14 +466,15 @@ export default function App() {
   async function save(title: string) {
     if (!program) return
     const document = current.current
-    const id = document.title === title && document.id ? document.id : crypto.randomUUID()
+    const id = document.title === title && document.id ? document.id : storageId()
     try {
       const data = document.kind === 'graph' ? serialize(program.graph) : document.text
       const parent = document.kind === 'graph' ? backupItem(backup.current) : undefined
       await library.save({ id, title, kind: document.kind, name: document.name, text: data, updated: Date.now() }, parent)
       if (current.current === document) {
         if (parent && backup.current) backup.current = { ...backup.current, id: parent.id, title: parent.title, modified: false }
-        setDraft({ ...document, title, id, modified: false })
+        setDraft({ ...document, title, id, modified: false,
+          tuning: document.tuning && { ...document.tuning, saved: parameter?.value } })
       }
       close()
       flash('已保存「' + title + '」' + (parent ? '，并单独备份了源码草稿。' : ''))
@@ -338,16 +483,30 @@ export default function App() {
   function backupItem(doc?: Draft): LibraryItem | undefined {
     if (!doc?.modified || !program || (doc.kind === 'source' && !doc.text.trim())) return
     const data = doc.kind === 'graph' ? serialize(program.graph) : doc.text
-    return { id: crypto.randomUUID(), title: (doc.title ?? doc.name) + ' · 自动备份',
+    return { id: storageId(), title: (doc.title ?? doc.name) + ' · 自动备份',
       name: doc.name, text: data, kind: doc.kind, updated: Date.now() }
   }
-  async function switchDocument(doc: Draft, imported?: string, returning = false) {
-    if (!client || busy) return
+  async function switchDocument(input: Omit<Draft, 'draftId'> | Draft | File, imported?: string, returning = false) {
+    if (!client || (busy && !(input instanceof File))) return
     close()
+    setAdjustment(undefined)
+    if (adjustment?.pending && !graph) client.sync(draft.text)
     const ticket = ++job.current
     setBusy(true)
+    const preexisting = current.current
     try {
-      const preexisting = current.current
+      let doc: Draft
+      if (input instanceof File) {
+        const source = /\.arc$/i.test(input.name)
+        if (!source && !/\.(json|svg)$/i.test(input.name)) throw new Error('请选择 .arc、.json 或 .svg 文件。')
+        if (input.size > (source ? 512 * 1024 : 64 * 1024 * 1024)) throw new Error('文件超出允许大小。')
+        const text = normalize(await input.text())
+        if (ticket !== job.current || preexisting !== current.current) return
+        if (source && text.length > 131072) throw new Error('源代码长度不能超过 131072。')
+        doc = makeDraft({ name: input.name.replace(/\.arc$/i, ''), kind: source ? 'source' : 'graph',
+          text: source ? text : '', modified: false })
+        if (!source) imported = text
+      } else doc = 'draftId' in input ? input : makeDraft(input)
       const next = imported === undefined ? undefined : indexProgram(await client.readCircle(imported))
       if (ticket !== job.current || preexisting !== current.current) return
       // A graph edit can leave two independent unsaved programs. Keep both in
@@ -357,8 +516,8 @@ export default function App() {
       if (item) await library.save(item, parent)
       else if (parent) await library.save(parent)
       if (ticket !== job.current || preexisting !== current.current) return
-      backup.current = undefined
       if (next) {
+        backup.current = undefined
         install(next, { ...doc, name: next.name })
         setRunes(true)
         setView('runes')
@@ -371,7 +530,7 @@ export default function App() {
           setExpand(undefined)
         }
       }
-    } catch (err) { report(err) }
+    } catch (err) { if (ticket === job.current && preexisting === current.current) report(err) }
     finally { if (ticket === job.current) setBusy(false) }
   }
   function newFile() {
@@ -379,11 +538,21 @@ export default function App() {
   }
   useEffect(() => {
     if (!ready || field || busy || !pendingEdit.current) return
-    const edit = pendingEdit.current
+    const { edit, destination } = pendingEdit.current
     pendingEdit.current = undefined
-    if (edit.source !== undefined && (graph || edit.source !== draft.text)) {
-      void switchDocument({ name: edit.name, text: edit.source, kind: 'source', modified: false })
+    if (destination.chapterId !== chapters[returnChapter.current].id ||
+      (destination.variantId !== undefined && !isGlimmer(destination))) {
+      flash('无法识别原委托的规则版本，已保留工坊原稿。', true)
+      return
+    }
+    const ordinary = isGlimmer(destination) ? undefined : destination
+    if (isGlimmer(destination)) {
+      setRewrite({ destination, original: draft, parent: backup.current, program, diagnostics })
+    }
+    if (edit?.source !== undefined && (graph || edit.source !== draft.text)) {
+      void switchDocument({ name: edit.name, text: edit.source, kind: 'source', modified: false, destination: ordinary })
     } else {
+      setDraft({ ...draft, destination: ordinary })
       setExpand(undefined)
       setCode(true)
       setRunes(true)
@@ -393,21 +562,6 @@ export default function App() {
   function loadSaved(item: LibraryItem) {
     void switchDocument({ id: item.id, name: item.name, title: item.title, kind: item.kind, modified: false,
       text: item.kind === 'graph' ? '' : item.text }, item.kind === 'graph' ? item.text : undefined)
-  }
-  async function readFile(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0]
-    event.target.value = ''
-    if (!file) return
-    try {
-      const source = /\.arc$/i.test(file.name)
-      if (!source && !/\.(json|svg)$/i.test(file.name)) throw new Error('请选择 .arc、.json 或 .svg 文件。')
-      if (file.size > (source ? 512 * 1024 : 64 * 1024 * 1024)) throw new Error('文件超出允许大小。')
-      const text = normalize(await file.text())
-      if (source && text.length > 131072) throw new Error('源代码长度不能超过 131072。')
-      const name = file.name.replace(/\.arc$/i, '')
-      await switchDocument({ kind: source ? 'source' : 'graph', text: source ? text : '', name, modified: false },
-        source ? undefined : text)
-    } catch (err) { report(err) }
   }
   async function exportFile(format: FileFormat) {
     close()
@@ -463,16 +617,52 @@ export default function App() {
   } as CSSProperties
   return <>
   {field && <Suspense fallback={<div className="village-pending" role="status"><Sigil size={55}/>正在前往星栖村…</div>}>
-    <Village chapter={returnChapter.current} exit={leaveField} workshop={{
+    <Village chapter={returnChapter.current} challenge={entry?.destination} revisions={revisionActions} exit={leaveField} workshop={{
       name: draft.name, source: draft.text, built: dirty ? undefined : program,
-      prefer: graph || draft.modified || draft.text !== initial.text,
+      kind: draft.kind, draftId: draft.draftId, builtSource: draft.compiled,
+      savedId: draft.modified ? undefined : draft.id,
+      prefer: entry ? entry.equip === 'workshop' : graph || draft.modified || draft.text !== initial.text,
     }}/>
   </Suspense>}
-  {workshopStarted && <div className="app" hidden={field}>
+  {workshopStarted && <div className="app" hidden={field}
+    onDragOverCapture={event => {
+      if (!event.dataTransfer.types.includes('Files')) return
+      event.preventDefault()
+      event.dataTransfer.dropEffect = ready && !dialog ? 'copy' : 'none'
+    }}
+    onDropCapture={event => {
+      if (!event.dataTransfer.types.includes('Files')) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (!ready || dialog) return
+      const files = event.dataTransfer.files
+      if (files.length === 1) void switchDocument(files[0])
+      else flash('请一次拖入一个法术文件。', true)
+    }}>
     <Toolbar session={session} compile={() => void run('compile')} cast={() => void run('cast')} step={() => void run('step')}
       togglePause={() => experiment?.togglePause()} reset={reset} stop={() => experiment?.stop()} open={open} busy={busy}
-      village={() => { location.hash = 'village' }}/>
-    <input type="file" accept=".arc,.json,.svg" hidden ref={input} onChange={readFile} aria-label="导入法术文件"/>
+      village={ordinaryTravel}/>
+    <input type="file" accept=".arc,.json,.svg" hidden ref={input} aria-label="导入法术文件" onChange={event => {
+      const file = event.target.files?.[0]
+      event.target.value = ''
+      if (file) void switchDocument(file)
+    }}/>
+    {ready && rewrite && !fullscreen && <section className="commission-return" aria-label="返回微光委托">
+      <div><strong>双生花庭 · 微光</strong>　规则 v{rewrite.destination.ruleVersion}
+        <span>回村将重开本局，优先装备第六格</span></div>
+      <div>
+        <button onClick={cancelRewrite}>取消改写</button>
+        <button onClick={ordinaryTravel} disabled={busy}>普通旅途</button>
+        <button className="btn gold" disabled={busy || !!adjustment} onClick={() => void returnToJourney({
+          destination: rewrite.destination, restart: true, equip: 'workshop',
+        })}>回村重开</button>
+      </div>
+    </section>}
+    {ready && parameter && !fullscreen && <TravelTuner parameter={parameter} graph={graph} history={draft.tuning}
+      adjustment={adjustment} disabled={busy && !adjustment?.pending} edit={edit => void editTravel(edit)}
+      measuredPeak={session.runtime.status === 'ready' ? undefined : session.peakEntities}
+      switchMode={!graph ? () => void editGraph() : backup.current ? () => void switchDocument(backup.current!, undefined, true) : undefined}
+      journey={!rewrite && draft.destination ? { destination: draft.destination, onReturn: returnToJourney } : undefined}/>}
     <main className="workspace" style={workspaceStyle} data-view={view} data-expand={expand}
       data-code={code} data-runes={runes} data-collapsed={collapsed}>
       <section className="stage" aria-label="三维试验场">
@@ -503,7 +693,10 @@ export default function App() {
             <CodeEditor ref={editor} client={client} assembly={graph} text={graph ? program.listing.join('\n') : draft.text}
               diagnostics={diagnostics} onCursor={onCursor} highlight={highlight}
               onEdit={text => {
-                setDraft({ ...current.current, text, modified: true })
+                ++job.current
+                setBusy(false)
+                setAdjustment(undefined)
+                setDraft({ ...current.current, text, modified: true, tuning: undefined })
                 setSelected(undefined)
                 setNotice(undefined)
               }}/>
@@ -511,7 +704,7 @@ export default function App() {
         </section>
         <RunePanel program={program} session={session} selected={selected} inspect={inspect} setInspect={setInspect}
           profile={selected && (inspect || expanded) ? experiment.profile(selected) : undefined}
-          choose={selectNode} edit={editConstant} expanded={expanded} expand={() => setExpand(expanded ? undefined : 'runes')}
+          choose={selectNode} edit={(id, literal) => editGraph({ id, literal })} expanded={expanded} expand={() => setExpand(expanded ? undefined : 'runes')}
           dirty={dirty} hide={() => setRunes(false)}/>
         <Debugger session={session} program={program} experiment={experiment} tab={tab} setTab={chooseTab} collapsed={collapsed}
           collapse={() => setCollapsed(!collapsed)} diagnostics={diagnostics} navigate={locate} selected={selected}
@@ -532,11 +725,17 @@ export default function App() {
       setExpand(undefined); setView(v); setCollapsed(false)
     }}/>}
     {dialog === 'library' && <LibraryDialog saved={saved} onClose={close} loadSaved={loadSaved} create={newFile}
-      load={i => void switchDocument({ name: examples[i].name, text: examples[i].source, kind: 'source', modified: false })}
+      load={example => void switchDocument({ name: example.name, text: example.source, kind: 'source', modified: false })}
       loadField={s => void switchDocument({ name: s.name, text: s.source, kind: 'source', modified: false })}
       remove={id => void library.remove(id).then(refresh).catch(report)} importFile={openFile}/>}
     {dialog === 'save' && <SaveDialog initial={draft.title ?? draft.name} kind={draft.kind} save={save} onClose={close}/>}
-    {dialog === 'files' && <FilesDialog onClose={close} source={!graph} importFile={openFile} exportFile={exportFile} dirty={dirty}/>}
+    {dialog === 'files' && <FilesDialog onClose={close} source={!graph} importFile={openFile} exportFile={exportFile}
+      dirty={dirty} busy={busy} importSvg={text => void switchDocument({ kind: 'graph', text: '', name: 'SVG', modified: false }, text)}
+      prepareSvg={async () => {
+        const compiled = await build()
+        if (!compiled) close()
+        return compiled
+      }}/>}
     {dialog === 'trials' && <ChallengesDialog current={session?.challenge} onClose={close} choose={challenge => {
       close()
       if (experiment && program) {

@@ -1,5 +1,6 @@
 import { LIMIT, check } from '../ir/checks'
 import { bezel, compass, definitions, foundation, glyphs } from './art'
+import { DecodedCircle } from './graph'
 import { TAU, coord, layout, north, point, polygon, wire, type Layout, type Placed } from './layout'
 import type { FlowKind, MagicCircle, RuneNode, RunePort } from './model'
 
@@ -96,8 +97,9 @@ function rune(p: Placed, entry: boolean, uid: string, index: number, interactive
   </g>`
 }
 
-export function drawing(graph: MagicCircle, uid: string, interactive: boolean, size: 1000 | 2048 = 1000) {
-  const diagram = layout(graph)
+export function drawing(input: MagicCircle | DecodedCircle, uid: string, interactive: boolean, size: 1000 | 2048 = 1000) {
+  const graph = input instanceof DecodedCircle ? input.graph : input
+  const diagram = layout(input)
   const attrs = data({ arcanum: graph.version, entry: graph.entry, mana: graph.mana })
   const nodes = graph.nodes.map((n, i) => rune(diagram.nodes.get(n.id)!, n.id === diagram.entry, uid, i, interactive)).join('')
   const role = interactive ? 'role="listbox" tabindex="0"' : 'role="img"'

@@ -1,7 +1,5 @@
-import { compile } from '../../compiler'
-import { assemble, fromGraph } from '../../app/program'
-import { changeConstant } from '../../circle/graph'
-import { deserialize } from '../../circle/serialization'
+import { compileDocument } from '../../app/travelBinding'
+import { assemble, importCircle, linkCircle } from '../../app/program'
 import {
   BODY_KINDS, BUILTINS, FIELD_TYPES, SCALARS, type CompileResult, type SourceSpan, type SymbolInfo,
   type ValueType,
@@ -21,7 +19,7 @@ interface Document {
 function document(source: string, version: number): Document {
   const lines = [0]
   for (const match of source.matchAll(/\r\n|[\n\r\u2028\u2029]/gu)) lines.push(match.index + match[0].length)
-  return { version, source, analysis: compile(source), lines }
+  return { version, source, analysis: compileDocument(source), lines }
 }
 
 function offset(doc: Document, at: Position) {
@@ -142,10 +140,10 @@ export class ArcanaLanguageServer {
       } }
     }
     if (request.method === 'initialized') return null
-    if (request.method === 'arcana/import') return fromGraph(deserialize(request.params.text))
+    if (request.method === 'arcana/import') return importCircle(request.params.text)
     if (request.method === 'arcana/link') {
       const { graph, edit } = request.params
-      return fromGraph(edit ? changeConstant(graph, edit.id, edit.literal) : graph)
+      return linkCircle(graph, edit)
     }
     const { uri } = request.params.textDocument
     if (request.method === 'textDocument/didClose') {
@@ -173,7 +171,7 @@ export class ArcanaLanguageServer {
     const doc = this.docs.get(uri)
     if (!doc) throw new Error('文档未打开')
     if (request.method === 'arcana/compile') return doc.analysis
-    if (request.method === 'arcana/build') return assemble(doc.analysis)
+    if (request.method === 'arcana/build') return assemble(doc.analysis, doc.source)
     if (!('position' in request.params)) return null
     const index = offset(doc, request.params.position)
     if (request.method === 'textDocument/completion') return complete(doc, index)

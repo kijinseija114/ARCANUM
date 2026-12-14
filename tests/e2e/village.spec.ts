@@ -44,6 +44,48 @@ function waitNumber(page: Page, field: string, value: number, less = false) {
   }, { field, value, less }, { timeout: 14000 })
 }
 
+test('历法跟随旅途，能预报降雪、暂停、跨季快进并在切关和刷新后延续', async ({ page }) => {
+  await page.addInitScript(() => {
+    const name = 'arcanum.village.clock.v1'
+    if (!localStorage.getItem(name)) {
+      localStorage.setItem(name, JSON.stringify({ ticks: Date.UTC(2024, 1, 29, 21, 25) / 60000 * 30, seed: 4 }))
+    }
+  })
+  await direct(page)
+  const clock = page.getByTitle('历法与天气 · T'), time = clock.locator('time')
+  const dialog = page.getByRole('dialog', { name: '历法与天气' })
+  await expect(clock).toContainText('冬 · 2月29日')
+  const first = await time.innerText()
+  await expect(time).not.toHaveText(first)
+  await key(page, 't')
+  await expect(dialog).toContainText('冬季天气概率')
+  await expect(dialog).toContainText('22:00 · 雪')
+  const paused = await time.innerText()
+  await page.waitForTimeout(650)
+  await expect(time).toHaveText(paused)
+  await dialog.getByRole('button', { name: /下一时段/ }).click()
+  await expect(page.locator('.v-world')).toBeFocused()
+  await expect(clock).toContainText('雪')
+  await expect(time).toHaveText(/^22:/)
+  await page.setViewportSize({ width: 320, height: 568 })
+  await clock.click()
+  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await dialog.getByRole('button', { name: /下一季/ }).click()
+  await expect(clock).toContainText('春 · 3月1日')
+  await expect(time).toHaveText(/^12:/)
+  await key(page, 't')
+  await expect(dialog).toContainText('春季天气概率')
+  await expect(dialog).toContainText('34%')
+  await key(page, 't')
+  await expect(dialog).toHaveCount(0)
+  await chapter(page, '自由漫游', 'free')
+  await expect(clock).toContainText('春 · 3月1日')
+  await page.reload()
+  await ready(page)
+  await expect(clock).toContainText('春 · 3月1日')
+  await expect(time).toHaveText(/^12:/)
+})
+
 test('从村庄直接进入，鼠标点灯后用法杖完成第一关，风灯只接受移动施法', async ({ page }) => {
   await direct(page)
   await expect(goal(page)).toHaveText('0 / 3')
@@ -235,6 +277,39 @@ test('工坊往返可带上未保存源码、独立图与村庄示例，编译�
   await expect(page.getByLabel('常量值')).toHaveValue(replacement)
 })
 
+test('导入护甲试验法术，生命条和受伤提示随直击、范围爆炸和板甲减伤变化', async ({ page }) => {
+  await page.goto('/')
+  await page.getByTestId('phase').waitFor({ timeout: 30000 })
+  await page.locator('input[type=file]').setInputFiles('docs/examples/WardTrial.arc')
+  await expect(page.locator('.filename')).toContainText('WardTrial.arc')
+  await button(page, '进入星栖村').click()
+  await ready(page)
+  await expect(hud(page)).toHaveAttribute('data-slot', '6')
+  const hp = page.getByRole('meter', { name: '生命' })
+  const feedback = page.getByRole('status')
+  const retry = async () => {
+    await key(page, 'r')
+    await expect(hp).toHaveAttribute('aria-valuenow', '100')
+    await expect(page.locator('.v-world')).toBeFocused()
+  }
+  for (const plate of [false, true]) {
+    if (plate) {
+      await retry()
+      await key(page, 'i')
+      await button(page, '板甲').click()
+      await button(page, '应用配装').click()
+    }
+    await key(page, 'Space')
+    await expect(feedback).toContainText(plate ? '魔法直击 · 生命 −10 · 防御减免 8' : '魔法直击 · 生命 −18')
+    await expect(hp).toHaveAttribute('aria-valuenow', plate ? '90' : '82')
+    await retry()
+    await key(page, 'e')
+    await key(page, 'e')
+    await expect(feedback).toContainText(plate ? '范围爆炸 · 生命 −9 · 防御减免 7' : '范围爆炸 · 生命 −16')
+    await expect(hp).toHaveAttribute('aria-valuenow', plate ? '91' : '84')
+  }
+})
+
 test('鼠标环视与缩放不会误施法，操作菜单适配窄屏并支持键盘', async ({ page }) => {
   await direct(page)
   await page.mouse.move(505, 540)
@@ -317,9 +392,80 @@ test('触屏摇杆、点按法杖和双触点移动布阵', async ({ browser, ba
   } finally { await ctx.close() }
 })
 
-test('村庄、旅途关卡和法术书的可访问性检查', async ({ page }) => {
+test('配装可预览、取消和保存，切关与刷新保留魔杖，留阵期间锁定配装', async ({ page }) => {
   await direct(page)
-  for (const code of ['', 'm', 'b']) {
+  const select = (name: string) => button(page, name).click()
+  const apply = button(page, '应用配装')
+  await key(page, 'i')
+  await expect(page.getByRole('dialog')).toHaveAccessibleName('角色与装备')
+  await select('板甲')
+  await select('翼盔')
+  await select('组装魔杖')
+  await select('橡木')
+  await expect(page.getByRole('dialog').getByRole('status')).toContainText('超重')
+  await expect(apply).toBeDisabled()
+  await key(page, 'Escape')
+  await select('角色与装备')
+  await expect(button(page, '旅行装')).toHaveAttribute('aria-pressed', 'true')
+  await select('长袍')
+  await select('巫师帽')
+  await select('组装魔杖')
+  await select('琥珀')
+  await select('弦月')
+  await apply.click()
+  await expect(page.getByTestId('v-mana')).toHaveText('61,440')
+  await expect(page.locator('.v-equipped')).toContainText('840 MP')
+  await chapter(page, '双生花庭', 'twins')
+  await expect(page.locator('.v-equipped')).toContainText('12,596 MP')
+  await key(page, 'e')
+  await key(page, 'f')
+  await expect(hud(page)).toHaveAttribute('data-prepared', '1')
+  await key(page, 'i')
+  await select('恢复初始配装')
+  await expect(apply).toBeDisabled()
+  await expect(page.getByRole('dialog').getByRole('status')).toContainText('留阵')
+  await key(page, 'Escape')
+  await key(page, 'x')
+  await page.reload()
+  await ready(page)
+  await expect(page.getByTestId('v-mana')).toHaveText('61,440')
+  await key(page, '5')
+  await key(page, 'e')
+  await expect(page.getByRole('status')).toContainText('最大阵径')
+  await key(page, 'Escape')
+  await key(page, 'i')
+  await expect(button(page, '巫师帽')).toHaveAttribute('aria-pressed', 'true')
+  await select('恢复初始配装')
+  await apply.click()
+  await expect(page.getByTestId('v-mana')).toHaveText('65,536')
+})
+
+test.describe('触屏配装', () => {
+  test.use({ hasTouch: true, viewport: { width: 320, height: 568 } })
+  test('竖屏更换杖身，存储受限仍可重试并沿用配装', async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(window, 'localStorage', { get() { throw new Error('disabled') } })
+    })
+    await direct(page)
+    await button(page, '角色与装备').tap()
+    await button(page, '组装魔杖').tap()
+    await button(page, '风芦').tap()
+    const panel = page.getByRole('dialog')
+    expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+    await button(page, '应用配装').tap()
+    await expect(page.getByRole('status')).toContainText('仅本次旅途有效')
+    await key(page, 'r')
+    await expect(page.getByRole('status')).toBeEmpty()
+    await key(page, '5')
+    await key(page, 'Space')
+    await expect(page.getByRole('status')).toContainText('单次上限')
+    await expect(hud(page)).toHaveAttribute('data-active', '0')
+  })
+})
+
+test('村庄、旅途关卡、角色与装备和法术书的可访问性检查', async ({ page }) => {
+  await direct(page)
+  for (const code of ['', 'm', 'b', 'i', 't']) {
     if (code) await key(page, code)
     const audit = await new AxeBuilder({ page }).withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa']).analyze()
     expect(audit.violations.map(v => [v.id, v.nodes.map(n => [n.target, n.failureSummary])])).toEqual([])

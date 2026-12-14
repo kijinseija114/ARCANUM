@@ -34,7 +34,7 @@ export class Meter {
     this.mana -= mana
   }
 
-  instruction(ins: Instruction, args: Value[], callee?: FunctionCode) {
+  instruction(ins: Instruction, args: Value[], callee?: FunctionCode, quotedMana?: number) {
     const price = ins.op === 'HOST' || ins.op === 'BUILTIN' ? prices.get(ins.name!) : undefined
     let gas = price?.gas ?? 1
     if (ins.op === 'CONST' && ins.type === 'Int') {
@@ -56,6 +56,6 @@ export class Meter {
       case 'FORK': gas += frameCost(callee!) + captureCost(args); break
       case 'SUBSCRIBE': gas += captureCost(args); break
     }
-    this.pay(gas, price?.mana)
+    this.pay(gas, quotedMana ?? price?.mana)
   }
 }

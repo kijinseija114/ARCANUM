@@ -1,12 +1,13 @@
 import * as T from 'three'
+import type { Daylight } from './daylight'
 import { dice, oval, paper, polygon, pool, sparkle, tau, texture, wash } from './paint'
 import type { Brush } from './paint'
 
 // Paint in angular coordinates. The panorama only covers the horizon band.
 // The upper sky, the moon and the hairline planetary arcs stay sharp even
 // as the camera zooms in.
-function panorama() {
-  const ctx = paper(4096, 768), rand = dice(8624)
+function starfield() {
+  const ctx = paper(4096, 512), rand = dice(8624)
   for (let i = 0; i < 4300; i++) {
     const x = rand() * 4096, y = rand() * 489, r = rand() ** 5 * 1.51 + .43
     const a = Math.hypot(x - 1993, y - 444)
@@ -26,6 +27,11 @@ function panorama() {
     polygon(ctx, tail, x, y + 1.2, x, y - .8, x + 117, y - 38)
     sparkle(ctx, '#fffce6', x, y, 4)
   }
+  return texture(ctx)
+}
+
+function panorama() {
+  const ctx = paper(4096, 768), rand = dice(150)
   function cloud(x: number, y: number, w: number, h: number) {
     ctx.save()
     ctx.translate(x, y)
@@ -115,9 +121,21 @@ function lunarTexture() {
   return texture(ctx)
 }
 
-export function addSky(parent: T.Group, low: boolean, time: T.IUniform<number>, eclipse: T.IUniform<number>) {
+// A tiny tile of values sampled at different scales gives the drifting
+// overcast layer depth without allocating a full-size animated texture.
+function vapour() {
+  const random = dice(914)
+  const tile = new T.DataTexture(Uint8Array.from({ length: 128 * 128 }, () => random() * 256), 128, 128, T.RedFormat)
+  tile.wrapS = tile.wrapT = T.RepeatWrapping
+  tile.magFilter = tile.minFilter = T.LinearFilter
+  tile.needsUpdate = true
+  return tile
+}
+
+export function addSky(parent: T.Group, low: boolean, time: T.IUniform<number>, light: Daylight) {
   const material = new T.ShaderMaterial({
-    uniforms: { uSky: { value: panorama() }, uMoon: { value: lunarTexture() }, uClock: time, uEclipse: eclipse },
+    uniforms: { ...light, uSky: { value: panorama() }, uMoon: { value: lunarTexture() }, uClock: time,
+      uStars: { value: starfield() }, uClouds: { value: vapour() } },
     side: T.BackSide, depthWrite: false,
     vertexShader:/* glsl */`
       varying vec3 vRay;
@@ -132,31 +150,61 @@ export function addSky(parent: T.Group, low: boolean, time: T.IUniform<number>, 
     fragmentShader:/* glsl */`
       varying vec3 vRay;
       varying vec2 vUv;
-      uniform sampler2D uSky,uMoon;
-      uniform float uClock,uEclipse;
+      uniform sampler2D uSky,uMoon,uStars,uClouds;
+      uniform float uClock,uEclipse,uDay,uTwilight,uCover,uMist;
+      uniform vec3 uSun,uMoonDir,uHaze;
       float arc(float d,float w) {
         return 1.-smoothstep(w,w+.0012,abs(d));
       }
       void main(){
         vec3 ray=normalize(vRay);
         float y=ray.y;
-        vec3 sky=mix(vec3(1.,.58,.27), vec3(.87,.209,.34),smoothstep(-.029,.097,y));
-        sky=mix(sky,vec3(.154,.071,.431),smoothstep(.052,.184,y));
-        sky=mix(sky,vec3(.022,.048,.216),smoothstep(.139,.293,y));
-        sky=mix(sky,vec3(.009,.009,.058),smoothstep(.33,.84,y));
-        vec3 moon=normalize(vec3(-.085,.128,-1.));
+        vec3 sunset=mix(vec3(1.,.58,.27), vec3(.87,.209,.34),smoothstep(-.029,.097,y));
+        sunset=mix(sunset,vec3(.154,.071,.431),smoothstep(.052,.184,y));
+        sunset=mix(sunset,vec3(.022,.048,.216),smoothstep(.139,.293,y));
+        sunset=mix(sunset,vec3(.009,.009,.058),smoothstep(.33,.84,y));
+        vec3 night=mix(vec3(.083,.089,.29),vec3(.006,.009,.057),smoothstep(.0,.32,y));
+        vec3 day=mix(vec3(.71,.88,1.),vec3(.095,.405,.84),smoothstep(-.04,.32,y));
+        day=mix(day,vec3(.035,.14,.55),smoothstep(.25,.86,y));
+        vec3 sky=mix(night,day,uDay)+(sunset-night)*uTwilight;
+        float sunDist=length(uSun-ray);
+        float sunlight=smoothstep(-.11,.01,uSun.y)*(1.-uEclipse);
+        vec3 amber=mix(vec3(1.,.45,.1),vec3(1.,.92,.64),uDay);
+        sky+=sunlight*amber*(.78*exp(-5.*sunDist)+1.3*exp(-33.*sunDist));
+        sky=mix(sky,vec3(1.6,1.38,.91),sunlight*(1.-smoothstep(.048,.05,sunDist)));
+        vec4 stars=texture2D(uStars,vec2(vUv.x,(vUv.y-1.)*1.5+1.));
+        float visibility=(1.-uDay)*(1.-.34*uTwilight);
+        sky=mix(sky,stars.rgb,stars.a*visibility*(1.-smoothstep(.94,1.,vUv.y)));
+        // Rituals grant the moon its original place over the observatory
+        // even when the natural moon is out of view.
+        vec3 moon=normalize(mix(uMoonDir,vec3(-.085,.128,-1.),smoothstep(0.,.63,uEclipse)));
         float r=length(moon-ray);
-        sky+=vec3(1.,.47,.21)*(.42*exp(-10.*r)+.47*exp(-40.*abs(r-.067)));
+        float moonlight=max(1.-uDay,uEclipse);
+        sky+=mix(vec3(.21,.44,1.),vec3(1.,.47,.21),uTwilight)*moonlight*
+          (.42*exp(-10.*r)+.47*exp(-40.*abs(r-.067)));
         if(r<.21) {
-          vec2 q=(ray.xy-moon.xy);
+          vec3 right=normalize(cross(moon,vec3(0.,1.,0.)));
+          vec2 q=vec2(dot(ray,right),dot(ray,cross(right,moon)));
           vec3 face=texture2D(uMoon,q*vec2(7.26,-7.26)+.5).rgb;
-          sky=mix(face*vec3(1.25,1.13,1.07),sky,smoothstep(.066,.0673,r));
+          sky=mix(sky,face*vec3(1.25,1.13,1.07),moonlight*(1.-smoothstep(.066,.0673,r)));
           float ring=arc(r-.068,.0006)+.32*arc(r-.089,.0001);
           ring+=arc(length(q-vec2(.017,.006))-.1,.0002)*.52;
-          sky+=vec3(1.,.77,.42)*ring;
+          sky+=vec3(1.,.77,.42)*ring*moonlight;
         }
         vec4 layer=texture2D(uSky,vUv);
-        sky=mix(sky,layer.rgb,layer.a*(1.-smoothstep(.94,1.,vUv.y)));
+        vec3 clouds=mix(layer.rgb*vec3(.15,.23,.46),layer.rgb,uTwilight);
+        vec3 pearl=vec3(.54,.72,.91)*(.62+.91*layer.r);
+        clouds=mix(clouds,pearl,uDay);
+        sky=mix(sky,clouds,layer.a*(1.-smoothstep(.94,1.,vUv.y)));
+        if(uCover>.001){
+          vec2 p=ray.xz/(.18+max(.0,y))*.018+vec2(.00085,.00019)*uClock;
+          float bank=.54*texture2D(uClouds,p).r+.28*texture2D(uClouds,p*2.3).r
+                    +.13*texture2D(uClouds,p*5.9).r+.05*texture2D(uClouds,p*15.).r;
+          float cover=smoothstep(.68-uCover*.64,1.04-uCover*.65,bank);
+          vec3 grey=mix(vec3(.044,.059,.13),vec3(.43,.54,.69),uDay)+vec3(.26,.12,.18)*uTwilight;
+          sky=mix(sky,grey*(1.41-bank),uCover*(.47+.53*cover));
+          sky=mix(sky,uHaze,uMist*(1.-smoothstep(.0,.52,y)));
+        }
         if(uEclipse>.001) {
           // The same moon stays in the sky. A second disc crosses it as
           // field energy rises, leaving a corona and distant polar lights.
@@ -168,7 +216,7 @@ export function addSky(parent: T.Group, low: boolean, time: T.IUniform<number>, 
           vec3 polar=mix(vec3(.032,.25,.39),vec3(.32,.10,.61),.5+.5*sin(az));
           vec3 dusk=sky*vec3(.106,.17,.41)+vec3(.008,.014,.05);
           dusk+=polar*(.18+.42*surge)*exp(-abs(ribbon)*16.)*smoothstep(-.06,.03,ribbon);
-          dusk+=layer.rgb*.67*smoothstep(.3,.95,layer.r)*smoothstep(.12,.29,y);
+          dusk+=stars.rgb*.81*stars.a*smoothstep(.12,.29,y);
           sky=mix(sky,dusk,uEclipse);
           if(r<.18) {
             float approach=smoothstep(.02,.84,uEclipse);

@@ -6,7 +6,7 @@ import {
 import { verify, type Bytecode, type FunctionCode, type Instruction } from '../bytecode'
 import { Frame, Task } from './frame'
 import { Heap, capture, captureCost } from './heap'
-import { assertAlive, invoke, liveCount } from './host'
+import { assertAlive, invoke, liveCount, quoteMana } from './host'
 import { Meter, budgetFor, frameCost } from './meter'
 import { Fault, arithmetic, builtin, checkNumber, copyEvent, copyHandle, formatValue, readInt } from './value'
 
@@ -273,7 +273,8 @@ class Machine implements VirtualMachine {
     const args = ins.args.map(i => frame.regs[i])
     const fn = ins.callee === undefined ? undefined : this.code.functions[ins.callee]
     const { gas, mana } = this.meter
-    this.meter.instruction(ins, args, fn)
+    const quotedMana = ins.op === 'HOST' ? quoteMana(this.host, ins, args) : undefined
+    this.meter.instruction(ins, args, fn, quotedMana)
     this.instructions++
     let value: Value | undefined
     try {

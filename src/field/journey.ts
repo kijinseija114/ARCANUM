@@ -1,7 +1,8 @@
 import { color, vec3, type SceneBody, type Vec3, type WorldFrame } from '../contracts'
 import type { FieldOptions } from '../world/field'
-import { horizontal } from './motion'
-import { obstacles } from './village/map'
+import { horizontal, villageTerrain } from './motion'
+import { destinationFor, Glimmer, glimmerRules, isGlimmer, numberNear, type GlimmerProgress, type JourneyDestination } from './objectives/glimmer'
+import { flat } from './regions/height'
 
 export const chapters = [
   { id: 'lantern', title: '点亮星灯', goal: '用魔法触碰广场上的三盏晶灯。', hint: '点击晶灯，或按空格自动瞄准。', slot: 0, place: '星灯广场' },
@@ -10,7 +11,7 @@ export const chapters = [
   { id: 'pilgrim', title: '巡星之路', goal: '让至少 6 个召唤物环绕在身边，依次经过三座星门。', hint: '施放翡翠环，按住 Shift 跑向金色的门。', slot: 1, place: '西风小径' },
   { id: 'eclipse', title: '日月大祭', goal: '祭台周围同时聚集 90 个召唤物，参与的法术累计消耗 24,000 MP。', hint: '在中央金印布下日月天穹，等待天环交会。', slot: 4, place: '星见祭台' },
   { id: 'duet', title: '星海合奏', goal: '在金印布阵，向蓝印挥杖。两术同时各有 80 颗星，合计消耗 50,000 MP。', hint: '按两次 E 在金印布阵，紧接着按空格瞄准蓝印。', slot: 4, place: '双月天街' },
-  { id: 'free', title: '自由漫游', goal: '自由探索星栖村，试验法术与地面法阵。', hint: '第 6 格可携带工坊的源码或独立符文图。', slot: 0, place: '星栖村' },
+  { id: 'free', title: '自由漫游', goal: '从星栖村出发，沿路标探索各地。', hint: '走到路标前探索新区域，按 M 传送。', slot: 0, place: '星栖村' },
 ] as const
 export type Chapter = typeof chapters[number]
 export type ChapterId = Chapter['id']
@@ -31,8 +32,16 @@ const route = [vec3(0, 0, -1), vec3(-6, 0, -5.4), vec3(-13, 0, -7)]
 const altar = vec3(0, 0, -2.7)
 const duo = [vec3(-3.35, 0, -2.85), vec3(3.35, 0, -2.85)]
 
-export function fieldOptions(chapter: Chapter): FieldOptions {
+export function fieldOptions(chapter: Chapter, area = villageTerrain): FieldOptions {
   const props: FieldOptions['props'][number][] = []
+  if (area !== villageTerrain) {
+    // Leave the practice blocks and chapter objectives at Starhaven. A
+    // drifting crystal off the main road remains available for Entity spells.
+    if (!area.indoors) props.push({ role: 'focus', shape: 'Crystal', position: vec3(-3.6, 1.65, -2.4), color: color(.6, .73, 1) })
+    const elevation = area.height === flat ? undefined : Float32Array.from({ length: 181 ** 2 },
+      (_, i) => area.height(Math.floor(i / 181) / 2 - 45, (i % 181) / 2 - 45))
+    return { obstacles: area.walls, props, elevation }
+  }
   const beacons = chapter.id === 'lantern' ? [[-3.85, -.65], [0, -4.25], [3.85, -.65]]
     : chapter.id === 'wind' ? [[-4.35, -1.2], [4.35, -1.2]] : []
   for (const [x, z] of beacons) {
@@ -52,7 +61,7 @@ export function fieldOptions(chapter: Chapter): FieldOptions {
   } else if (!beacons.length) {
     props.push({ role: 'focus', shape: 'Crystal', position: vec3(11, 1.65, 8), color: color(.6, .73, 1) })
   }
-  return { obstacles, props }
+  return { obstacles: area.walls, props }
 }
 
 export interface CastReading {
@@ -76,21 +85,15 @@ export interface ChallengeProgress {
   label: string
   finished: boolean
   marks: readonly Landmark[]
-}
-
-function numberNear(bodies: readonly SceneBody[], center: Vec3, range: number, castId?: number) {
-  let count = 0
-  for (const b of bodies) {
-    if (b.role !== 'summoned' || (castId !== undefined && b.castId !== castId)) continue
-    if (Math.hypot(b.position.x - center.x, b.position.z - center.z, b.position.y - center.y) <= range) count++
-  }
-  return count
+  glimmer?: GlimmerProgress
 }
 
 // Trials consume measured contacts, positions, caster motion and VM cost.
 // No verdict depends on a spell name, source string or selected shortcut.
 export class Journey {
   readonly chapter: Chapter
+  readonly destination: JourneyDestination
+  private readonly variant?: Glimmer
   private lit = new Set<number>()
   private pads = [false, false]
   private sustained = 0
@@ -105,8 +108,17 @@ export class Journey {
   private flashed = false
   private follow = 0
 
-  constructor(readonly index: number) {
+  constructor(readonly index: number, destination?: JourneyDestination) {
     this.chapter = chapters[index]
+    this.destination = destinationFor(this.chapter.id, destination)
+    if (isGlimmer(this.destination)) this.variant = new Glimmer(pads)
+  }
+
+  get glimmer() { return this.variant?.progress }
+  clearSeals() {
+    if (!this.variant) return
+    this.variant.clear()
+    this.pads = [false, false]
   }
 
   landmarks(frame: WorldFrame): Landmark[] {
@@ -133,6 +145,14 @@ export class Journey {
   read(frame: WorldFrame): ChallengeProgress {
     let label = '不限时', value = 0
     const marks = this.landmarks(frame)
+    const glimmer = this.glimmer
+    if (glimmer) {
+      const [left, right] = glimmer.sides
+      label = glimmer.finished
+        ? '达标 · 左 ' + glimmer.finished.counts[0] + ' · 右 ' + glimmer.finished.counts[1] + ' 星'
+        : '左 ' + left.count + ' · 右 ' + right.count + ' · ' + glimmer.streak + '/' + glimmerRules.steps
+      return { label, value: this.done ? 1 : glimmer.streak / glimmerRules.steps, marks, finished: this.done, glimmer }
+    }
     switch (this.chapter.id) {
       case 'lantern': case 'wind':
         label = this.lit.size + ' / ' + marks.length
@@ -163,7 +183,13 @@ export class Journey {
 
   get complete() { return this.done }
 
-  observe(frame: WorldFrame, actor: Vec3, casts: readonly CastReading[]) {
+  observe(frame: WorldFrame, actor: Vec3, casts: readonly CastReading[], spent = 0) {
+    if (this.variant) {
+      const { sides, finished } = this.variant.observe(frame, casts, spent)
+      this.pads = sides.map(s => s.reason === 'ready')
+      this.done = !!finished
+      return
+    }
     if (this.done) return
     this.flashed = false
     const id = this.chapter.id

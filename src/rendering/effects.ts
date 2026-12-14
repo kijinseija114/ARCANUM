@@ -1,7 +1,10 @@
 import * as T from 'three'
 import type { Color, Vec3 } from '../contracts/values'
 import type { WorldEffect, WorldFrame } from '../contracts/world'
-import { additive, addLight, batch, commit, dynamicBuffer, randomStream, stamp, STEP, TAU, type Batch, type Uniforms } from './shared'
+import {
+  additive, addLight, batch, commit, dynamicBuffer, explosionScale, randomStream, reducedMotion,
+  stamp, STEP, TAU, type Batch, type Uniforms,
+} from './shared'
 
 const SPARKS = 3072
 const FLASHES = 72
@@ -120,6 +123,7 @@ interface Flash {
   power: number
   radius: number
   wave: number
+  explosion: boolean
   pulse: number
   position: T.Vector3
   color: T.Color
@@ -129,7 +133,7 @@ export function createEffects(scene: T.Scene, common: Uniforms, impact: T.Vector
   const sparks = sparkPool(scene, common)
   const rings = ripplePool(scene)
   const flashes: Flash[] = Array.from({ length: FLASHES }, () => ({
-    start: -10, duration: 1, power: 0, radius: 0, wave: 0, pulse: 0, position: new T.Vector3(), color: new T.Color(),
+    start: -10, duration: 1, power: 0, radius: 0, wave: 0, explosion: false, pulse: 0, position: new T.Vector3(), color: new T.Color(),
   }))
   const screen = new T.Vector3(), center = new T.Vector3(), tint = new T.Color()
   const random = randomStream(634)
@@ -141,6 +145,7 @@ export function createEffects(scene: T.Scene, common: Uniforms, impact: T.Vector
     f.power = power
     f.radius = radius
     f.wave = wave
+    f.explosion = effect.type === 'explosion'
     f.pulse = pulse
     f.position.copy(effect.position)
     f.color.setRGB(effect.color.r, effect.color.g, effect.color.b)
@@ -176,6 +181,16 @@ export function createEffects(scene: T.Scene, common: Uniforms, impact: T.Vector
           speed = 1.75 + q * 2.19
           if (lights++ < 44) flash(effect, now, .48, .78, 1 + q, q * 3.4 + .4, .23)
           break
+        case 'explosion': {
+          const reach = effect.radius ?? 0
+          count = reducedMotion?.matches ? 0 : Math.round(26 + 10 * reach)
+          speed = reach * 1.4
+          ttl = 1.1
+          size = .21
+          // The impact already supplies the core flash and screen pulse.
+          if (lights++ < 44) flash(effect, now, .96, 1.14, .85 + .44 * reach, reach / .86, 0)
+          break
+        }
         case 'impact':
         case 'impulse': {
           const force = Math.min(1.34, Math.sqrt(q) * .31)
@@ -221,7 +236,8 @@ export function createEffects(scene: T.Scene, common: Uniforms, impact: T.Vector
       if (f.wave > 0) {
         center.copy(f.position)
         center.y = Math.max(.029, center.y)
-        stamp(rings, center, f.color, (1 - Math.pow(1 - t, 3)) * f.wave + .13, power, 1)
+        const scale = f.explosion ? explosionScale(t) * f.wave : (1 - Math.pow(1 - t, 3)) * f.wave + .13
+        stamp(rings, center, f.color, scale, power, 1)
       }
     }
     commit(rings)

@@ -1,4 +1,5 @@
 import * as T from 'three'
+import type { Daylight } from './daylight'
 import type { Point } from './geometry'
 import { trees } from './map'
 import { dice, tau } from './paint'
@@ -6,7 +7,7 @@ import type { Glow } from './shops'
 
 // The warm halos share a batch with fireflies and sakura petals. Animation
 // is in world space so the motes keep drifting as the player turns around.
-export function addLanternLight(parent: T.Group, time: T.IUniform, glows: Glow[], low: boolean) {
+export function addLanternLight(parent: T.Group, time: T.IUniform, glows: Glow[], low: boolean, light: Daylight) {
   const rand = dice(228)
   const pos: number[] = [], data: number[] = [], indices: number[] = [], uv: number[] = []
   function mote([x, y, z]: Point, kind: number, size: number) {
@@ -36,9 +37,11 @@ export function addLanternLight(parent: T.Group, time: T.IUniform, glows: Glow[]
   geometry.setAttribute('effect', new T.Float32BufferAttribute(data, 3))
   geometry.setIndex(indices)
   const material = new T.ShaderMaterial({
-    uniforms: { uTime: time }, transparent: true, blending: T.AdditiveBlending, depthWrite: false,
+    uniforms: { uTime: time, uLamp: light.uLamp, uCover: light.uCover, uLeaves: light.uLeaves },
+    transparent: true, blending: T.AdditiveBlending, depthWrite: false,
     vertexShader:/* glsl */`
-      uniform float uTime;
+      uniform float uTime,uLamp,uCover;
+      uniform vec4 uLeaves;
       attribute vec3 effect;
       varying vec2 vP;
       varying vec4 vColor;
@@ -51,16 +54,18 @@ export function addLanternLight(parent: T.Group, time: T.IUniform, glows: Glow[]
         vec3 p=position;
         vec2 q=uv;
         if(effect.x<.5) {
-          vColor=vec4(1.,.31,.042,.46+.058*sin(time*2.9));
+          vColor=vec4(1.,.31,.042,(.48+.058*sin(time*2.9))*(.08+uLamp));
         } else if(effect.x<1.5) {
           p+=vec3(.68*sin(time*.52),.36*sin(time*.71),.65*cos(time*.39));
-          vColor=vec4(1.,.49,.09,.33+.32*sin(time*1.73));
+          vColor=vec4(1.,.49,.09,(.33+.32*sin(time*1.73))*uLamp*(1.-uCover));
         } else {
           float t=fract(effect.z+uTime*(.081+effect.z*.047));
           p.y*=1.-t;
           p.x+=sin(time*1.5)*.57+t*1.6;
           p.z+=.49*cos(time*1.46);
-          vColor=vec4(1.,.38,.52,.79*smoothstep(0.,.15,t)*(1.-smoothstep(.81,1.,t)));
+          vec3 leaf=mix(vec3(1.,.38,.52),uLeaves.rgb,uLeaves.a);
+          float drift=(1.-smoothstep(.25,.55,uLeaves.b)*uLeaves.a)*(1.-.86*uCover);
+          vColor=vec4(leaf,.79*drift*smoothstep(0.,.15,t)*(1.-smoothstep(.81,1.,t)));
           q.y*=.29+.44*abs(sin(time*2.9));
           float a=sin(2.34*time)*1.61;
           q=mat2(cos(a),sin(a),-sin(a),cos(a))*q;

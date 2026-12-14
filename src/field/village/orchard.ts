@@ -1,4 +1,5 @@
 import * as T from 'three'
+import type { Daylight } from './daylight'
 import { Masonry } from './geometry'
 import type { Patch, Point } from './geometry'
 import { verge } from './ground'
@@ -119,7 +120,7 @@ function canopyVisibility() {
 
 // Tree crowns are spatial sprays of small leaf clusters attached to real
 // branches. Blades and firs stay vertical as the camera pitches down.
-function leaves(parent: T.Group, time: T.IUniform, visibility: T.IUniform) {
+function leaves(parent: T.Group, time: T.IUniform, visibility: T.IUniform, light: Daylight) {
   const positions: number[] = [], offsets: number[] = [], uv: number[] = [], colors: number[] = [], index: number[] = []
   const ends: number[] = []
   function card([x, y, z]: Point, w: number, h: number, [u, v, a, b]: Patch, light: number, branch = false) {
@@ -143,7 +144,7 @@ function leaves(parent: T.Group, time: T.IUniform, visibility: T.IUniform) {
     tagTrees(geo, ends)
     const mat = new T.ShaderMaterial({
       uniforms: { ...T.UniformsUtils.clone(T.UniformsLib.fog), uAtlas: { value: foliageAtlas() }, uClock: time,
-        uVisibility: visibility, uCanopyTint: { value: new T.Color() } },
+        uVisibility: visibility, uCanopyTint: light.uAmbient, uLeaves: light.uLeaves },
       fog: true, side: T.DoubleSide,
       vertexShader:/* glsl */`
         attribute vec3 offset,shade;
@@ -173,14 +174,19 @@ function leaves(parent: T.Group, time: T.IUniform, visibility: T.IUniform) {
         varying float vFade;
         uniform sampler2D uAtlas;
         uniform vec3 uCanopyTint;
+        uniform vec4 uLeaves;
         #include <fog_pars_fragment>
         void main(){
           vec4 col=texture2D(uAtlas,vUv);
           if(col.a<.41) discard;
           if(vFade<1. && vFade<fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715)))))discard;
+          if(vUv.x<.5 && vUv.y>.25){
+            float tone=dot(col.rgb,vec3(.42,.45,.13));
+            col.rgb=mix(col.rgb,uLeaves.rgb*tone,uLeaves.a);
+          }
           gl_FragColor=vec4(col.rgb*vColor*uCanopyTint,1.);
-          #include <fog_fragment>
           #include <colorspace_fragment>
+          #include <fog_fragment>
         }
       `,
     })
@@ -194,10 +200,10 @@ function leaves(parent: T.Group, time: T.IUniform, visibility: T.IUniform) {
 }
 
 export function addOrchard(parent: T.Group, time: T.IUniform, low: boolean,
-  shadow: (x: number, z: number, r: number) => void) {
+  shadow: (x: number, z: number, r: number) => void, light: Daylight) {
   const m = new Masonry(low), rand = dice(525)
   const canopy = canopyVisibility()
-  const { card, finish, mark } = leaves(parent, time, canopy.uniform)
+  const { card, finish, mark } = leaves(parent, time, canopy.uniform, light)
   const branches: number[] = []
   function tree(x: number, z: number, h: number, pink: boolean) {
     m.frame(x, 0, z)

@@ -1,4 +1,5 @@
 import * as T from 'three'
+import type { Daylight } from './daylight'
 import { Masonry, tint } from './geometry'
 import type { Point } from './geometry'
 import { dice, tau } from './paint'
@@ -149,14 +150,14 @@ function island(m: Masonry, x: number, y: number, z: number, k: number, streams:
   for (const s of [-1, 1]) streams.push({ x: x + s * k * 1.72, y, z: z + 4.16 * k, width: (s < 0 ? 1.02 : .65) * k, length: (6.77 + rand()) * k })
 }
 
-function waterfall(parent: T.Group, streams: Stream[], time: T.IUniform) {
+function waterfall(parent: T.Group, streams: Stream[], time: T.IUniform, mist: T.IUniform<number>) {
   const m = new Masonry()
   for (const { x, y, z, width, length } of streams) {
     m.quad([x - width * .91, y - length, z], [x + width * .92, y - length, z], [x + width * .51, y, z], [x - width * .51, y, z], 0xffffff, [0, 0, 2048, 1024])
   }
   m.add(parent, new T.ShaderMaterial({
     transparent: true, depthWrite: false, side: T.DoubleSide, forceSinglePass: true,
-    uniforms: { uClock: time },
+    uniforms: { uClock: time, uMist: mist },
     vertexShader:/* glsl */`
       varying vec2 vUv;
       void main(){
@@ -165,21 +166,21 @@ function waterfall(parent: T.Group, streams: Stream[], time: T.IUniform) {
       }
     `,
     fragmentShader:/* glsl */`
-      uniform float uClock;
+      uniform float uClock,uMist;
       varying vec2 vUv;
       void main() {
         float y=vUv.y,x=vUv.x;
         float wave=.5+.5*sin(x*51.+sin(8.*y+2.*uClock)*.4);
         float glint=pow(.5+.5*sin(13.*y+uClock*4.+wave*4.),5.);
         float a=smoothstep(0.,.17,min(x,1.-x))*smoothstep(0.,.78,y);
-        gl_FragColor=vec4(vec3(.47,.85,1.)+glint*.46,a*(.56+.35*wave));
+        gl_FragColor=vec4(vec3(.47,.85,1.)+glint*.46,a*(.56+.35*wave)*(1.-uMist*.9));
         #include <colorspace_fragment>
       }
     `,
   }))
 }
 
-export function addHorizon(parent: T.Group, time: T.IUniform, glows: Glow[], low: boolean) {
+export function addHorizon(parent: T.Group, time: T.IUniform, glows: Glow[], low: boolean, light: Daylight) {
   const m = new Masonry(low)
   hills(m)
   bridge(m, glows)
@@ -189,7 +190,28 @@ export function addHorizon(parent: T.Group, time: T.IUniform, glows: Glow[], low
   island(m, 4.04, 7.79, -56, 1.052, streams, true)
   island(m, -14.26, 17.36, -50, .46, streams, false)
   island(m, 26.83, 22.58, -64, .86, streams, false)
-  const distant = new T.MeshBasicMaterial({ vertexColors: true, side: T.DoubleSide, fog: false })
+  // The observatories sit above the normal ground fog. Higher banks of
+  // mist and precipitation obscure them, including their dark silhouettes.
+  const distant = new T.ShaderMaterial({
+    vertexColors: true, side: T.DoubleSide,
+    uniforms: { uAmbient: light.uAmbient, uMist: light.uMist, uHaze: light.uHaze },
+    vertexShader: /* glsl */`
+      uniform vec3 uAmbient,uHaze;
+      uniform float uMist;
+      varying vec3 vColor;
+      void main() {
+        vColor=mix(color*uAmbient,uHaze,.04+.91*uMist);
+        gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
+      }
+    `,
+    fragmentShader: /* glsl */`
+      varying vec3 vColor;
+      void main() {
+        gl_FragColor=vec4(vColor,1.);
+        #include <colorspace_fragment>
+      }
+    `,
+  })
   m.add(parent, distant)
   island(m, 52.7, 12, 10, .87, streams, true)
   m.add(parent, distant)
@@ -197,5 +219,5 @@ export function addHorizon(parent: T.Group, time: T.IUniform, glows: Glow[], low
   m.add(parent, distant)
   island(m, -12, 18, 54, 1.06, streams, false)
   m.add(parent, distant)
-  waterfall(parent, streams, time)
+  waterfall(parent, streams, time, light.uMist)
 }

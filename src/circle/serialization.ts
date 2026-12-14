@@ -1,5 +1,5 @@
 import { check, LIMIT, ProgramError } from '../ir/checks'
-import { decode } from './graph'
+import { decode, DecodedCircle } from './graph'
 import type { MagicCircle } from './model'
 import { readSvg } from './svg-reader'
 
@@ -40,11 +40,13 @@ export function deserializeSvg(text: string): MagicCircle {
   return graph
 }
 
-export function deserialize(text: string): MagicCircle {
+export function decodeDocument(text: string) {
   check(typeof text === 'string' && text.length <= LIMIT.svg, '无效的符文图文件或文件过大。', 'E_LIMIT')
   const body = text.trimStart()
-  if (body.startsWith('<')) return deserializeSvg(body)
-  const graph = readJson(body)
-  decode(graph)
-  return graph
+  const graph = body.startsWith('<') ? readSvg(body) : readJson(body)
+  return new DecodedCircle(graph)
+}
+
+export function deserialize(text: string): MagicCircle {
+  return decodeDocument(text).graph
 }

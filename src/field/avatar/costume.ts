@@ -1,8 +1,9 @@
 import { type Atelier, type Point, type Section, type Skin, type Strand,
-  abs, aqua, boot, bronze, cloth, cos, face, gem, gold, ice, ink, iris, lace, lerp,
-  metal, navy, PI, pow, side, silk, sin, smoothstep, sun, tau, teal } from './atelier'
+  abs, aqua, boot, bronze, cloth, cos, face, gem, gold, gunmetal, ice, ink, iris, lace, lerp,
+  metal, navy, PI, pow, side, silk, silver, sin, smoothstep, steel, sun, tau, teal } from './atelier'
 
 const leather = 0x653948
+const pine = 0x104655, jade = 0x17867e
 
 function bodice(g: Atelier, hips: number, chest: number) {
   const bend = (v: number): Skin => [hips, chest, smoothstep(v, .06, .46)]
@@ -56,7 +57,7 @@ function bodice(g: Atelier, hips: number, chest: number) {
   g.oval(hips, gold, [-.246, .953, -.035], .008, .019, .015, metal, 8)
 }
 
-function skirts(g: Atelier, hips: number, apron: number, train: number, tails: number[]) {
+function skirts(g: Atelier, hips: number, apron: number, train: number, tails: number[], long: boolean) {
   const n = g.low ? 32 : 48
   // The front pleats lift over either knee as one continuous panel. The longer
   // back and the sash use separate pivots to avoid splits on long strides.
@@ -76,10 +77,17 @@ function skirts(g: Atelier, hips: number, apron: number, train: number, tails: n
       const r = layer === 2 ? .16 + pow(v, .67) * (.217 + wave) :
         .15 + layer * .008 + v * (.133 + .01 * layer + wave - Math.max(0, c) * .083)
           + .027 * sin(PI * v) * Math.max(0, -c)
-      const radius = r + lift
-      return [s * radius, lerp(1.05, base, v), radius * c * (.81 + .19 * v) + .013 * v]
+      const flare = long ? .104 * v * v + .13 * sin(PI * v) * smoothstep(-c, -.45, .31) : 0
+      const radius = r + lift + flare
+      const hem = long ? base - (layer === 2 ? .158 : .357) : base
+      return [s * radius, lerp(1.05, hem, v), radius * c * (.81 + .19 * v) + .013 * v]
     }
     g.surface(skin, (u, v) => {
+      if (long) {
+        if (layer === 0) return navy
+        if (layer === 1) return cos(8 * angle(u)) < 0 ? jade : pine
+        return v > .75 ? jade : pine
+      }
       if (layer === 0) return v < .7 ? lace : silk
       if (layer === 1) return cos(8 * angle(u)) < 0 ? iris : navy
       return v > .75 ? iris : navy
@@ -108,23 +116,24 @@ function skirts(g: Atelier, hips: number, apron: number, train: number, tails: n
   }
 }
 
-function mantle(g: Atelier, chest: number, cape: number) {
+function mantle(g: Atelier, chest: number, cape: number, long: boolean) {
   const cols = g.low ? 14 : 24, rows = g.low ? 10 : 14
   const skin = (_: number, v: number): Skin => [chest, cape, smoothstep(v, 0, .56)]
   // Curvilinear coordinates keep the goldwork on the same folds as the cloth.
   const fabric = (u: number, v: number, lift: number): Point => {
     const f = (u - .5) * 2
-    const width = .192 + .105 * v - .018 * sin(tau * v)
-    const hem = .637 + .174 * pow(abs(f), 1.9) - .073 * cos(PI * 2 * f)
-    const sag = v * (.17 + .061 * cos(PI * f) + .028 * cos(PI * 3 * f))
+    const width = .192 + (long ? .182 : .105) * v - .018 * sin(tau * v)
+    const hem = (long ? .222 : .637) + .174 * pow(abs(f), 1.9) - .073 * cos(PI * 2 * f)
+    const sag = v * ((long ? .293 : .17) + .061 * cos(PI * f) + .028 * cos(PI * 3 * f))
     return [f * width, lerp(1.47 - .054 * f * f, .671, v) + pow(v, 3.2) * (hem - .671),
       .13 + .052 * sin(PI * v) + sag - .039 * f * f + lift]
   }
   const panel = (a: number, b: number, lift: number, colour: number, finish: number) =>
     g.surface((u, v) => skin(u, lerp(a, b, v)), colour, finish, cols, 1, (u, v) => fabric(u, lerp(a, b, v), lift), false)
-  g.surface(skin, (u, v) => v > .75 ? iris : abs(u - .5) > .39 ? 0x27306a : navy, cloth,
+  g.surface(skin, (u, v) => long ? (v > .75 || abs(u - .5) > .39 ? jade : pine)
+    : v > .75 ? iris : abs(u - .5) > .39 ? 0x27306a : navy, cloth,
     cols, rows, (u, v) => fabric(u, v, 0), false)
-  panel(.895, .98, .004, teal, cloth)
+  panel(.895, .98, .004, long ? navy : teal, cloth)
   panel(.878, .898, .006, sun, metal)
   panel(.97, 1, .008, gold, metal)
   for (const edge of [0, .964]) {
@@ -246,6 +255,80 @@ function sleeve(g: Atelier, s: number, chest: number) {
   return { upper, lower, wrist }
 }
 
+function outerSleeve(g: Atelier, arm: ReturnType<typeof sleeve>, plate: boolean) {
+  const { upper, lower } = arm, x = g.bind[upper].x
+  const finish = plate ? metal : cloth
+  const tube = (bone: number, paint: number, sections: Section[], surface = finish) =>
+    g.loft(bone, paint, sections.map(([y, r, d]) => [y, r, d, x]), surface, g.low ? 10 : 14)
+  tube(upper, plate ? gunmetal : jade, [[1.254, .083], [1.313, .098], [1.364, .093]])
+  tube(upper, gold, [[1.252, .087], [1.265, .09]], metal)
+  tube(upper, plate ? steel : pine, [[1.296, .112], [1.374, .113], [1.459, .098], [1.503, .049],
+    [1.509, .004]])
+  tube(upper, sun, [[1.292, .116], [1.313, .117]], metal)
+  if (plate) {
+    tube(upper, silver, [[1.354, .143, .131], [1.431, .139, .128], [1.492, .11],
+      [1.526, .066], [1.534, .005]])
+    tube(upper, gold, [[1.345, .147, .135], [1.371, .148, .134]])
+    const edge = x + Math.sign(x) * .137
+    g.oval(upper, gunmetal, [edge, 1.412, 0], .019, .052, .048, metal, 8)
+    g.oval(upper, aqua, [edge, 1.412, 0], .026, .031, .027, gem, 8)
+  }
+  tube(lower, plate ? steel : jade, [[.895, .086], [.958, .075], [1.012, .065], [1.094, .075]])
+  tube(lower, gold, [[.894, .088], [.918, .086]], metal)
+  tube(lower, sun, [[1.08, .077], [1.103, .076]], metal)
+}
+
+function armour(g: Atelier, hips: number, chest: number, apron: number, train: number,
+  legs: ReturnType<typeof bootAndLeg>[]) {
+  const bend = (_: number, v: number): Skin => [hips, chest, smoothstep(v, 0, .4)]
+  g.loft(bend, (_, v) => v < .36 ? gunmetal : steel, [
+    [1.082, .157, .129], [1.143, .149, .122], [1.217, .16, .141, 0, -.007],
+    [1.312, .189, .177, 0, -.021], [1.367, .196, .175, 0, -.016], [1.418, .214, .143, 0, -.008],
+    [1.456, .203, .116], [1.487, .146, .104], [1.501, .079, .079],
+  ], metal)
+  g.loft(chest, silver, [[1.445, .199, .132], [1.49, .155, .117], [1.51, .093, .088]], metal)
+  g.loft(chest, gold, [[1.441, .204, .137], [1.457, .197, .135]], metal)
+  // Low on the back so the crest clears the ends of the hair.
+  for (const s of side) {
+    g.cord(chest, gold, [[0, 1.159, .14, .007], [s * .097, 1.235, .121, .009],
+      [s * .156, 1.346, .087, .012], [s * .164, 1.449, .08, .006]], metal, 6)
+    g.cord(chest, silver, [[0, 1.219, -.156, .005], [s * .078, 1.315, -.183, .013],
+      [s * .167, 1.415, -.11, .004]], metal, 5)
+  }
+  for (const [y, z] of [[1.249, .155], [1.362, -.192]]) {
+    const relief = Math.sign(z)
+    g.star(chest, navy, [0, y, z], .093, .103, .02, cloth, .69)
+    g.star(chest, sun, [0, y, z + relief * .017], .083, .094, .014)
+    g.star(chest, teal, [0, y, z + relief * .028], .035, .047, .014, gem, .72)
+  }
+  // Overlapping hip plates ride the same front/back pivots as the travel
+  // skirt. Gaps between the lower edges let the knees pass on long strides.
+  for (let i = 0; i < 10; i++) {
+    const a = tau * i / 10
+    const skin = (_: number, v: number): Skin => [hips, cos(a) > 0 ? train : apron,
+      smoothstep(v, .04, .93) * abs(cos(a))]
+    const panel = (u: number, v: number, lift: number): Point => {
+      const k = 2 * u - 1, angle = a + k * (.33 - .03 * v)
+      const radius = .164 + .144 * v + lift - .016 * k * k * v
+      return [radius * sin(angle), 1.03 - v * (.319 + .043 * cos(2 * a) - .054 * abs(k)),
+        .856 * radius * cos(angle)]
+    }
+    g.surface(skin, u => u < .5 ? steel : gunmetal, metal, 4, 4, (u, v) => panel(u, v, 0), false)
+    for (const hem of [.47, .94]) {
+      g.surface((u, v) => skin(u, hem + .06 * v), hem > .5 ? gold : silver, metal, 4, 1,
+        (u, v) => panel(u, hem + .06 * v, .004), false)
+    }
+  }
+  for (const { lower } of legs) {
+    const x = g.bind[lower].x
+    g.loft(lower, steel, [[.146, .056, .06, x], [.296, .071, .084, x, .008],
+      [.416, .077, .086, x], [.494, .081, .085, x]], metal)
+    g.loft(lower, gold, [[.461, .083, .089, x], [.482, .084, .089, x]], metal)
+    g.oval(lower, silver, [x, .506, -.05], .077, .079, .052, metal)
+    g.star(lower, gold, [x, .506, -.099], .033, .06, .012)
+  }
+}
+
 export function costume(g: Atelier) {
   const hips = g.joint(0, 0, .973, 0)
   const chest = g.joint(hips, 0, 1.076, 0)
@@ -256,7 +339,17 @@ export function costume(g: Atelier) {
   const legs = side.map(s => bootAndLeg(g, s, hips))
   const arms = side.map(s => sleeve(g, s, chest))
   bodice(g, hips, chest)
-  skirts(g, hips, apron, train, tails)
-  mantle(g, chest, cape)
+  for (const body of ['travel', 'robe'] as const) {
+    g.piece('body', body, () => {
+      const long = body === 'robe'
+      skirts(g, hips, apron, train, tails, long)
+      mantle(g, chest, cape, long)
+      if (long) for (const arm of arms) outerSleeve(g, arm, false)
+    })
+  }
+  g.piece('body', 'plate', () => {
+    armour(g, hips, chest, apron, train, legs)
+    for (const arm of arms) outerSleeve(g, arm, true)
+  })
   return { hips, chest, cape, apron, train, tails, legs, arms }
 }

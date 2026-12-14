@@ -32,7 +32,7 @@ export function raycast(bodies: Iterable<Body>, origin: Vec3, direction: Vec3, d
   const ray = new RAPIER.Ray(origin, unit)
   let nearest = MISS
   for (const body of bodies) {
-    if (body.role === 'floor') continue
+    if (body.role === 'floor' || body.role === 'character') continue
     const x = body.position.x - origin.x, y = body.position.y - origin.y, z = body.position.z - origin.z
     const along = Math.max(0, Math.min(distance, x * unit.x + y * unit.y + z * unit.z))
     if ((x - along * unit.x) ** 2 + (y - along * unit.y) ** 2

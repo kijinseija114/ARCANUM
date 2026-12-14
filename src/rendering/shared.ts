@@ -5,6 +5,13 @@ export const STEP = 1 / 60
 export const MAX_BODIES = 528
 export const DISC = 6.42
 
+export const reducedMotion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')
+
+// Reach the physical radius while the ring is still bright, then fade in place.
+export function explosionScale(age: number) {
+  return reducedMotion?.matches ? 1 : 1 - Math.max(0, 1 - age * 2.5) ** 3
+}
+
 export function randomStream(seed: number) {
   return () => {
     seed = (Math.imul(1664525, seed) + 1013904223) >>> 0

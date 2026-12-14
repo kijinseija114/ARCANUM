@@ -19,6 +19,7 @@ export interface Session {
   phase: Phase
   frame: WorldFrame
   runtime: RuntimeSnapshot
+  peakEntities: number
   budget: ResourceBudget
   traces: readonly ExecutionTrace[]
   active: readonly ExecutionTrace[]
@@ -44,6 +45,10 @@ export const shapeLabels = { Light: '星光', Crystal: '晶体', Cube: '方块',
 export function bodyLabel(body: SceneBody) {
   return body.role === 'summoned' || body.role === 'test' ? shapeLabels[body.shape] + ' #' + body.handle.id : roleLabels[body.role]
 }
+export function magicReading(value?: number) {
+  if (value === undefined) return '—'
+  return value > 0 && value < .01 ? '<0.01' : value.toFixed(2)
+}
 
 export class Experiment {
   private vm!: VirtualMachine
@@ -66,6 +71,7 @@ export class Experiment {
   private sentTraces: readonly ExecutionTrace[] = []
   private lighted: readonly ExecutionTrace[] = []
   private dropped = 0
+  private peakEntities = 0
 
   constructor(
     private world: Simulation,
@@ -111,6 +117,7 @@ export class Experiment {
     this.sentTraces = this.lighted = []
     this.needsHighlight = true
     this.dropped = 0
+    this.peakEntities = 0
     this.recent = []
     this.world.reset()
     this.arena.sync(this.world.frame)
@@ -195,6 +202,11 @@ export class Experiment {
       this.paused = this.preview = false
     } else if (this.vm.status === 'completed') {
       const state = this.vm.inspect()
+      const stats = this.world.frame.magic
+      if (stats && (stats.chargedMana || stats.totalDamage)) {
+        this.record('world', '动量与伤害 · 注能 ' + stats.chargedMana + ' MP · 爆炸 ' + stats.explosions +
+          ' 次 · 总伤害 ' + magicReading(stats.totalDamage))
+      }
       this.record('vm', '执行完成 · ' + state.instructions.toLocaleString('en-US') + ' 条指令 · 消耗 ' + (this.vm.budget.mana - state.mana) + ' MP')
       this.paused = this.preview = false
     }
@@ -212,6 +224,9 @@ export class Experiment {
     const frame = this.world.step()
     this.arena.sync(frame)
     if (wasRunning) {
+      let summons = 0
+      for (const body of frame.bodies) if (body.role === 'summoned') summons++
+      this.peakEntities = Math.max(this.peakEntities, summons)
       if (frame.collisions.length) {
         const additions = frame.collisions.map(event => ({ tick: frame.tick, event }))
         this.recent = [...additions, ...this.recent].slice(0, 64)
@@ -279,7 +294,7 @@ export class Experiment {
       this.arena.select(selected.handle)
     }
     this.publish({
-      phase, runtime, budget: this.vm.budget, frame, selected, target: this.castTarget,
+      phase, runtime, budget: this.vm.budget, frame, selected, target: this.castTarget, peakEntities: this.peakEntities,
       traces: this.sentTraces, active: this.lighted, logs: this.logs, events: this.recent, fps: this.fps,
       progress: this.trial?.progress, challenge: this.trial?.challenge,
     })

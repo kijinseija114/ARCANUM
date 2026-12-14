@@ -1,4 +1,5 @@
 import * as T from 'three'
+import type { Daylight } from './daylight'
 import { awning, banner, buildingAtlas, gable, lantern, loft, plank, sign, slate, stall, stone, wall } from './architecture'
 import { Masonry, tint } from './geometry'
 import type { Patch, Point } from './geometry'
@@ -245,14 +246,50 @@ function corner(m: Masonry, i: number, side: number): Point {
   return p
 }
 
-export function addVillageShops(parent: T.Group, glows: Glow[], low: boolean) {
-  const material = new T.MeshBasicMaterial({
-    map: buildingAtlas(), vertexColors: true, side: T.DoubleSide,
+export function addVillageShops(parent: T.Group, glows: Glow[], low: boolean, light: Daylight) {
+  // Each face has its own vertices, so a changing key light can sweep the
+  // walls and tiled roofs without splitting any of the original batches.
+  const material = new T.ShaderMaterial({
+    vertexColors: true, side: T.DoubleSide, fog: true,
+    uniforms: { ...T.UniformsUtils.clone(T.UniformsLib.fog), ...light, uAtlas: { value: buildingAtlas() } },
+    vertexShader: /* glsl */`
+      uniform vec3 uSun;
+      uniform float uDirect;
+      varying vec3 vColor;
+      varying vec2 vUv;
+      #include <fog_pars_vertex>
+      void main(){
+        vec4 mvPosition=modelViewMatrix*vec4(position,1.);
+        vUv=uv;
+        float sun=max(0.,dot(normal,uSun));
+        vColor=color*(1.+uDirect*(.62*sun-.23));
+        gl_Position=projectionMatrix*mvPosition;
+        #include <fog_vertex>
+      }
+    `,
+    fragmentShader: /* glsl */`
+      uniform sampler2D uAtlas;
+      uniform vec3 uAmbient;
+      uniform float uLamp;
+      varying vec3 vColor;
+      varying vec2 vUv;
+      #include <fog_pars_fragment>
+      void main(){
+        vec3 texel=texture2D(uAtlas,vUv).rgb;
+        // Preserve warm paper lanterns and windowpanes after nightfall.
+        float lit=smoothstep(.55,.94,texel.r)*smoothstep(.08,.34,texel.r-texel.b);
+        vec3 windowLight=mix(vec3(.68,.76,.94),vec3(1.36,1.08,.84),uLamp);
+        vec3 ink=texel*vColor*mix(uAmbient,windowLight,lit);
+        gl_FragColor=vec4(ink,1.);
+        #include <colorspace_fragment>
+        #include <fog_fragment>
+      }
+    `,
   })
   const m = new Masonry(low)
   for (let i = 0; i < houses.length; i++) {
     restaurant(m, i, glows)
-    m.add(parent, material)
+    m.add(parent, material).computeVertexNormals()
   }
   bazaar(m, glows)
   lanterns.forEach(([x, z], i) => post(m, glows, x, z, i))
@@ -260,5 +297,5 @@ export function addVillageShops(parent: T.Group, glows: Glow[], low: boolean) {
   garland(m, corner(m, 1, -1), corner(m, 3, 1))
   garland(m, corner(m, 0, -1), [stalls[2].x, 2.82, stalls[2].z])
   garland(m, corner(m, 1, 1), [stalls[1].x, 2.82, stalls[1].z])
-  m.add(parent, material)
+  m.add(parent, material).computeVertexNormals()
 }

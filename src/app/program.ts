@@ -1,8 +1,12 @@
-import type { CompileResult, Diagnostic, SourceSpan } from '../contracts'
+import type { CompileResult, Diagnostic, Literal } from '../contracts'
 import { disassemble, emit, verify, type Bytecode } from '../bytecode'
-import { decode, encode } from '../circle/graph'
+import { DecodedCircle, decodeEdit, encode } from '../circle/graph'
 import type { MagicCircle } from '../circle/model'
+import { decodeDocument } from '../circle/serialization'
 import { drawing } from '../circle/svg'
+import { bindTravelParameter } from './travelBinding'
+import type { TravelParameter } from './travelParameters'
+export { indexProgram, nodeAt } from './programIndex'
 
 // The interactive canvas adds DOM elements for every port and wire. Bound the
 // live view independently from the (larger) IR and file format limits.
@@ -20,31 +24,44 @@ export interface ProgramData {
   listing: string[]
   svg: string
   positions: [string, number, number][]
+  travelParameter?: TravelParameter
 }
 export type Program = ProgramData & { pc: Map<string, number> }
 export interface BuildResult {
   program?: ProgramData
   diagnostics: Diagnostic[]
 }
-export function indexProgram(data: ProgramData): Program {
-  const pc = new Map(data.code.instructions.map((ins, i) => [ins.nodeId, i]))
-  return { ...data, pc }
-}
 
-export function fromGraph(graph: MagicCircle): ProgramData {
+// Keep the graph and its verified IR together. Only assemble has a source
+// document, even when a diagram retained spans from an earlier compilation.
+function fromDecoded(circle: DecodedCircle, source?: string): ProgramData {
+  const { graph, ir } = circle
   if (overLimit(graph)) throw new Error(viewLimit)
-  // The diagram is always the input to the emitter, including for freshly compiled source.
-  const ir = decode(graph)
   const code = emit(ir)
   const problems = verify(code)
   if (problems.length) throw new Error(problems[0].code + ' · ' + problems[0].message)
   const listing = disassemble(code)
-  const { markup, diagram } = drawing(graph, 'arcanum', false, 2048)
+  const { markup, diagram } = drawing(circle, 'arcanum', false, 2048)
   const positions = diagram.order.map<[string, number, number]>(p => [p.node.id, p.x, p.y])
-  return { name: code.functions[code.entry].name, graph, code, listing, svg: markup, positions }
+  const travelParameter = bindTravelParameter(ir, source)
+  return { name: code.functions[code.entry].name, graph, code, listing, svg: markup, positions,
+    ...(travelParameter && { travelParameter }) }
 }
 
-export function assemble({ ir, diagnostics }: CompileResult): BuildResult {
+export function fromGraph(graph: MagicCircle): ProgramData {
+  if (overLimit(graph)) throw new Error(viewLimit)
+  return fromDecoded(new DecodedCircle(graph))
+}
+
+export function importCircle(text: string) {
+  return fromDecoded(decodeDocument(text))
+}
+
+export function linkCircle(graph: MagicCircle, edit?: { id: string; literal: Literal }) {
+  return edit ? fromDecoded(decodeEdit(graph, edit.id, edit.literal)) : fromGraph(graph)
+}
+
+export function assemble({ ir, diagnostics }: CompileResult, source?: string): BuildResult {
   if (!ir) return { diagnostics }
   const graph = encode(ir)
   if (overLimit(graph)) {
@@ -53,21 +70,6 @@ export function assemble({ ir, diagnostics }: CompileResult): BuildResult {
       code: 'E_WORKBENCH_SIZE', severity: 'error', message: viewLimit, span: node?.span,
     }] }
   }
-  return { diagnostics, program: fromGraph(graph) }
-}
-
-function covers(span: SourceSpan, line: number, column: number) {
-  return (line > span.line || (line === span.line && column >= span.column))
-    && (line < span.endLine || (line === span.endLine && column < span.endColumn))
-}
-export function nodeAt(program: Program, line: number, column: number) {
-  let id: string | undefined
-  let best = Infinity
-  for (const n of program.graph.nodes) {
-    const span = n.span
-    if (!span || !covers(span, line, column)) continue
-    const rank = (span.end - span.start) * 2 + (n.op === 'CONST' || n.op === 'HOST' ? 0 : 1)
-    if (rank < best) { id = n.id; best = rank }
-  }
-  return id
+  // The diagram is always the input to the emitter, including for freshly compiled source.
+  return { diagnostics, program: fromDecoded(new DecodedCircle(graph), source) }
 }

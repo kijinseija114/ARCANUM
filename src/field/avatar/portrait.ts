@@ -1,6 +1,6 @@
 import { type Atelier, type Point, type Section, type Strand,
-  abs, aqua, bronze, cloth, cos, face, gem, gold, hair, ice, ink, iris,
-  lerp, luminous, metal, milk, navy, PI, pow, side, silk, sin, smoothstep, sun, tau, teal } from './atelier'
+  abs, aqua, bronze, cloth, cos, face, gem, gold, gunmetal, hair, ice, ink, iris,
+  lerp, luminous, metal, milk, navy, PI, pow, side, silk, silver, sin, smoothstep, steel, sun, tau, teal } from './atelier'
 
 const flax = 0xfff3ec, opal = 0xe2defd, lilac = 0xb7b0e2, shade = 0x8e88bf
 const peach = 0xffd4c1, shadow = 0xe5a2a1
@@ -247,6 +247,79 @@ function hat(g: Atelier, head: number, pendant: number) {
   g.star(pendant, aqua, [-.277, 1.903, .1], .013, .024, .007, luminous, .69)
 }
 
+function wizardHat(g: Atelier, head: number, pendant: number) {
+  const velvet = 0x512c82, violet = 0x884aba
+  const n = g.low ? 32 : 48
+  const brim = (u: number, r: number, lift = 0): Point => {
+    const a = u * tau, scallop = cos(8 * a)
+    const radius = r * (.378 + .018 * scallop * r)
+    return [radius * sin(a), 1.768 + lift + r * r * (.019 * sin(3 * a) - .026 * scallop - .03 * cos(a)),
+      .89 * radius * cos(a) + .016]
+  }
+  g.surface(head, (_, v) => v < .4 ? velvet : violet, cloth, n, 4, (u, v) => brim(u, .29 + v * .71))
+  for (const r of [1, .882]) {
+    g.surface(head, gold, metal, n, 1, (u, v) => brim(u, r - .037 * v, .004))
+  }
+  g.surface(head, sun, metal, n, 1, (u, v) => brim(u, 1, .005 - .016 * v))
+  for (let i = 0; i < 8; i++) {
+    const [x, y, z] = brim(i / 8, 1)
+    const drop = .086 + .033 * (i % 2)
+    g.cord(head, gold, [[x, y, z, .004], [x, y - drop, z, .002]], metal, 1, 4)
+    g.oval(head, sun, [x, y - .04, z], .011, .011, .011, metal, 6)
+    g.star(head, aqua, [x, y - drop, z], .019, .033, .015, gem, .67)
+  }
+  g.loft(head, (u, v) => cos(8 * tau * u) < -.5 ? 0x332163 : v > .67 ? violet : velvet, [
+    [1.745, .197, .177, 0, .018], [1.821, .168, .154, 0, .02], [1.875, .145, .131, .007, .026],
+    [1.89, .154, .136, 0, .026], [1.917, .124, .116, -.003, .023], [2.031, .098, .087, -.041, .017],
+    [2.135, .068, .061, -.048, .03], [2.214, .045, .042, -.09, .044],
+    [2.26, .026, .027, -.134, .061], [2.29, .001, .001, -.217, .081],
+  ], cloth, g.low ? 16 : 24)
+  g.loft(head, ink, [[1.77, .201, .178, 0, .018], [1.855, .165, .152, 0, .026]])
+  g.loft(head, gold, [[1.835, .177, .161, 0, .026], [1.859, .166, .155, 0, .026]], metal)
+  for (const s of side) {
+    g.star(head, sun, [0, 1.814, .021 + s * .17], .072, .084, .025)
+    g.star(head, aqua, [0, 1.814, .021 + s * .187], .032, .052, .017, gem, .67)
+  }
+  // Start the tilted orbit at the existing pivot of the swinging charm.
+  const orbit: Strand[] = []
+  for (let i = 0; i <= n; i++) {
+    const a = i * tau / n, c = cos(a), s = sin(a)
+    const p: Point = [-.056 - .221 * c, 2.029 - .044 * c + .096 * s, .026 + .066 * c + .17 * s]
+    orbit.push([...p, .007])
+    if (i < n && i % (n / 8) === 0) g.star(head, sun, p, .022, .034, .014)
+  }
+  g.cord(head, gold, orbit, metal, n, 4)
+  g.cord(pendant, sun, [[-.277, 1.985, .092, .003], [-.277, 1.91, .092, .002]], metal, 1, 4)
+  g.star(pendant, ice, [-.277, 1.903, .092], .028, .048, .016, luminous, .62)
+}
+
+function wingedHelm(g: Atelier, head: number) {
+  const n = g.low ? 16 : 24
+  g.loft(head, u => cos(8 * tau * u) > .5 ? silver : steel, [
+    [1.679, .171, .19, 0, .021], [1.732, .169, .19, 0, .021], [1.8, .146, .16, 0, .026],
+    [1.853, .084, .099, 0, .029], [1.879, .002, .002, 0, .03],
+  ], metal, n)
+  g.loft(head, gunmetal, [[1.669, .175, .194, 0, .021], [1.718, .173, .193, 0, .021]], metal, n)
+  for (const h of [1.664, 1.711]) g.loft(head, gold, [[h, .18, .198, 0, .021],
+    [h + .013, .177, .196, 0, .021]], metal, n)
+  g.cord(head, gold, [[0, 1.715, -.171, .011], [0, 1.81, -.135, .016], [0, 1.882, .03, .023],
+    [0, 1.81, .185, .016], [0, 1.713, .216, .01]], metal, 12)
+  for (const s of side) {
+    g.star(head, sun, [0, 1.711, .021 + s * .195], .062, .061, .018)
+    g.star(head, teal, [0, 1.711, .021 + s * .209], .026, .036, .011, gem, .69)
+    g.oval(head, gunmetal, [s * .148, 1.658, .017], .047, .084, .076, metal)
+    for (let j = 0; j < 3; j++) {
+      g.cord(head, j === 0 ? sun : j === 1 ? silver : steel, [
+        [s * .167, 1.683, .017, .024], [s * .221, 1.763 - j * .042, .03 + j * .023, .034],
+        [s * (.257 + j * .022), 1.837 - j * .052, .05 + j * .036, .022],
+        [s * (.279 + j * .025), 1.925 - j * .069, .057 + j * .045, .0001],
+      ], metal, 5, 4)
+    }
+    g.oval(head, gold, [s * .181, 1.692, .016], .034, .057, .054, metal, 8)
+    g.oval(head, aqua, [s * .201, 1.692, .016], .02, .038, .036, gem, 8)
+  }
+}
+
 export function portrait(g: Atelier, chest: number) {
   const head = g.joint(chest, 0, 1.527, 0)
   const eyes = g.joint(head, 0, 1.631, -.11)
@@ -255,6 +328,8 @@ export function portrait(g: Atelier, chest: number) {
   const pendant = g.joint(head, -.277, 1.985, .092)
   features(g, head, eyes)
   tresses(g, head, cascade, curl)
-  hat(g, head, pendant)
+  g.piece('head', 'none', () => hat(g, head, pendant))
+  g.piece('head', 'wizard', () => wizardHat(g, head, pendant))
+  g.piece('head', 'helm', () => wingedHelm(g, head))
   return { head, eyes, cascade, curl, pendant }
 }

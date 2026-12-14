@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  AlertCircle, Binary, Braces, ChevronDown, ChevronUp, CircuitBoard, Layers3, ListTree, Radio, Terminal, Trash2,
+  AlertCircle, Binary, Braces, ChevronDown, ChevronUp, CircuitBoard, Gauge, Layers3, ListTree, Radio, Terminal, Trash2,
 } from 'lucide-react'
 import type { Experiment, Session } from './experiment'
 import type { Program } from './program'
 import type { LspDiagnostic } from '../ide/language-service/protocol'
 import { formatValue } from '../vm'
+import { MomentumPanel } from './MomentumPanel'
 import { digits, IconButton } from './ui'
 
 const tabs = [
-  ['log', '运行日志', Terminal], ['diagnostics', '问题', AlertCircle], ['assembly', '字节码', Binary],
+  ['log', '运行日志', Terminal], ['momentum', '动量与伤害', Gauge],
+  ['diagnostics', '问题', AlertCircle], ['assembly', '字节码', Binary],
   ['trace', '执行追踪', ListTree], ['registers', '寄存器', CircuitBoard], ['tasks', '任务', Layers3],
   ['events', '事件', Radio],
 ] as const
@@ -71,7 +73,9 @@ export function Debugger({ session, program, experiment, tab, setTab, collapsed,
         <IconButton className="desktop-only" icon={collapsed ? ChevronUp : ChevronDown} label={collapsed ? '展开调试器' : '折叠调试器'} onClick={collapse}/>
       </div>
     </div>
-    <div className={'debug-content debug-' + tab} role="tabpanel" aria-label={tabs.find(t => t[0] === tab)![1]} ref={output}>
+    <div className={'debug-content debug-' + tab} role="tabpanel" aria-label={tabs.find(t => t[0] === tab)![1]}
+      tabIndex={tab === 'momentum' ? 0 : undefined} ref={output}>
+      {tab === 'momentum' && <MomentumPanel session={session}/>}
       {tab === 'log' && (logs.length ? logs.map(item => {
         const line = <><time>T+{digits(item.tick)}</time><b>{source[item.type]}</b><span>{item.message}</span></>
         const klass = 'log-line type-' + item.type

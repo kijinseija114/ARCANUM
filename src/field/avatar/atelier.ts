@@ -1,4 +1,5 @@
 import * as T from 'three'
+import type { Loadout } from '../equipment'
 
 export type Point = [number, number, number]
 /** At most two joints per vertex. The final number is the second joint's influence. */
@@ -16,6 +17,7 @@ export const { clamp, lerp, smoothstep } = T.MathUtils
 export const ink = 0x191534, navy = 0x272558, iris = 0x3f3d86
 export const teal = 0x12738e, aqua = 0x41d8e3, ice = 0xbefaff
 export const bronze = 0x995746, gold = 0xf2b663, sun = 0xffdf93, silk = 0xfff1d6
+export const steel = 0x7090b6, silver = 0xc7deea, gunmetal = 0x364768
 export const milk = 0xf6f0ff, lace = 0xc8c8e8, boot = 0x342037
 
 export const cloth = 0, metal = 1, hair = 2, face = 3, gem = 4, luminous = 5
@@ -29,6 +31,7 @@ export class Atelier {
   private positions: number[] = []
   private colours: number[] = []
   private indices: number[] = []
+  private pieces: { slot: keyof Loadout, id: string, start: number, end: number }[] = []
   private influences: number[] = []
   private rgb = new T.Color()
   readonly low: boolean
@@ -59,6 +62,14 @@ export class Atelier {
     }
   }
 
+  /** Optional pieces use the same bind pose as the permanent body. Each call
+   *  appends one contiguous, non-overlapping section of the triangle list. */
+  piece<K extends keyof Loadout>(slot: K, id: Loadout[K], draw: () => void) {
+    const start = this.indices.length
+    draw()
+    this.pieces.push({ slot, id, start, end: this.indices.length })
+  }
+
   geometry() {
     const result = new T.BufferGeometry()
     result.setAttribute('position', new T.Float32BufferAttribute(this.positions, 3))
@@ -67,11 +78,32 @@ export class Atelier {
     result.setIndex(this.indices)
     result.computeVertexNormals()
     result.boundingSphere = new T.Sphere(new T.Vector3(0, 1, 0), 2.5)
+    // Compact only the triangle indices when clothes change. Keep the animated
+    // joints, vertex buffers and material alive, with one opaque draw call.
+    const index = result.getIndex()!
+    const all = index.array.slice()
+    let current: Loadout | undefined
+    const select = (next: Loadout) => {
+      const previous = current
+      if (previous && this.pieces.every(({ slot }) => next[slot] === previous[slot])) return false
+      let start = 0, count = 0
+      for (const piece of this.pieces) {
+        if (next[piece.slot] === piece.id) continue
+        index.array.set(all.subarray(start, piece.start), count)
+        count += piece.start - start
+        start = piece.end
+      }
+      index.array.set(all.subarray(start), count)
+      result.setDrawRange(0, count + all.length - start)
+      index.needsUpdate = true
+      current = { ...next }
+      return true
+    }
     this.positions = []
     this.colours = []
     this.influences = []
     this.indices = []
-    return result
+    return { geometry: result, select }
   }
 
   surface(bone: Field<Skin>, paint: Paint, finish: number, cols: number, rows: number,

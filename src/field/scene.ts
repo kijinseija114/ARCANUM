@@ -1,6 +1,7 @@
 import * as T from 'three'
 import { vec3 } from '../contracts'
 import { createAvatar } from './avatar'
+import { VillageClock } from './calendar'
 import { ChaseCamera } from './camera'
 import type { Expedition, Presentation } from './expedition'
 import { createGlow } from './glow'
@@ -23,21 +24,25 @@ export async function villageContext(canvas: HTMLCanvasElement, recovering = fal
   throw new Error('无法初始化 WebGL 2。请确认浏览器已开启硬件加速，或返回工坊后重试。')
 }
 
-export function createScenery(canvas: HTMLCanvasElement, context?: WebGL2RenderingContext, recovering = false) {
+export function createScenery(canvas: HTMLCanvasElement, context?: WebGL2RenderingContext, recovering = false,
+  clock = VillageClock.load()) {
   const renderer = new T.WebGLRenderer({ canvas, context, powerPreference: 'high-performance', alpha: false })
   const gl = renderer.getContext()
   const gpu = gl.getExtension('WEBGL_debug_renderer_info')
   const software = !!(gpu && /swiftshader|llvmpipe|software|basic render/i.test(gl.getParameter(gpu.UNMASKED_RENDERER_WEBGL)))
   const low = software || recovering
+  renderer.shadowMap.enabled = true
+  renderer.shadowMap.type = T.PCFShadowMap
   const scene = new T.Scene()
   const rig = new ChaseCamera()
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)')
   const village = createVillage(scene, low)
-  const avatar = createAvatar(scene, low)
+  const avatar = createAvatar(scene, low, village.light)
   const magic = createMagic(scene, low)
   const relics = createRelics(scene)
   const glow = software ? undefined : createGlow(renderer, recovering ? 0 : 4)
   const presentation: Presentation = {
+    equip: avatar.equip,
     pose(pose) {
       avatar.update(pose)
       const { x, y, z } = avatar.tip
@@ -74,24 +79,27 @@ export function createScenery(canvas: HTMLCanvasElement, context?: WebGL2Renderi
     else if (average < .018 && pixels < ceiling) pixels = Math.min(ceiling, Math.round(pixels * 1.19))
   }
 
-  function draw(game: Expedition, dt: number, preview?: Preview, aim?: number) {
+  function draw(game: Expedition, dt: number, preview?: Preview, aim?: number, quiet = false) {
     const { camera } = rig
     rig.update(dt, game.actor.position, game.frame, !!preview, reduced.matches)
     // React to what is being simulated, so custom inscriptions can also
-    // darken the sky. A normal spell leaves the dusk palette untouched.
+    // darken the sky independently of the time and weather.
     const offerings = game.active.reduce((sum, cast) => sum + cast.spent, 0)
     const strength = T.MathUtils.smoothstep(game.world.entityCount, 48, 106) *
       T.MathUtils.smoothstep(offerings, 2400, 11500)
-    village.update(dt, game.elapsed, camera, strength)
-    relics.update(game.frame, game.journey.landmarks(game.frame), preview, aim, game.elapsed)
-    magic.setCircles(game.seals)
+    village.update(dt, game.elapsed, camera, clock.read(), strength, reduced.matches, quiet)
+    avatar.setVisible(!rig.closeView)
+    avatar.fitShadow(game.area.height)
+    relics.update(game.frame, game.journey.landmarks(game.frame), preview, aim, game.elapsed, game.area.height)
+    magic.setCircles(game.seals, game.area.height)
     magic.update(dt, game.elapsed, camera, canvas.height)
     if (glow) glow.draw(scene, camera)
     else renderer.render(scene, camera)
   }
   resize()
   return {
-    rig, presentation, draw, resize, sample,
+    rig, presentation, draw, resize, sample, guide: village.guide, trail: village.trail,
+    enter(region: Parameters<typeof village.enter>[0]) { rig.scenery = village.enter(region) },
     dispose() {
       magic.dispose()
       avatar.dispose()
