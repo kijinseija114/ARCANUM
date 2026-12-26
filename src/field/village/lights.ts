@@ -1,5 +1,6 @@
 import * as T from 'three'
 import type { Daylight } from './daylight'
+import type {Breeze} from './breeze'
 import type { Point } from './geometry'
 import { trees } from './map'
 import { dice, tau } from './paint'
@@ -7,7 +8,7 @@ import type { Glow } from './shops'
 
 // The warm halos share a batch with fireflies and sakura petals. Animation
 // is in world space so the motes keep drifting as the player turns around.
-export function addLanternLight(parent: T.Group, time: T.IUniform, glows: Glow[], low: boolean, light: Daylight) {
+export function addLanternLight(parent: T.Group, time: T.IUniform, glows: Glow[], low: boolean, light: Daylight,breeze:Breeze) {
   const rand = dice(228)
   const pos: number[] = [], data: number[] = [], indices: number[] = [], uv: number[] = []
   function mote([x, y, z]: Point, kind: number, size: number) {
@@ -37,10 +38,11 @@ export function addLanternLight(parent: T.Group, time: T.IUniform, glows: Glow[]
   geometry.setAttribute('effect', new T.Float32BufferAttribute(data, 3))
   geometry.setIndex(indices)
   const material = new T.ShaderMaterial({
-    uniforms: { uTime: time, uLamp: light.uLamp, uCover: light.uCover, uLeaves: light.uLeaves },
+    uniforms: { uTime: time, uWind:breeze.speed, uLamp: light.uLamp, uCover: light.uCover, uLeaves: light.uLeaves },
     transparent: true, blending: T.AdditiveBlending, depthWrite: false,
     vertexShader:/* glsl */`
       uniform float uTime,uLamp,uCover;
+      uniform vec2 uWind;
       uniform vec4 uLeaves;
       attribute vec3 effect;
       varying vec2 vP;
@@ -61,8 +63,7 @@ export function addLanternLight(parent: T.Group, time: T.IUniform, glows: Glow[]
         } else {
           float t=fract(effect.z+uTime*(.081+effect.z*.047));
           p.y*=1.-t;
-          p.x+=sin(time*1.5)*.57+t*1.6;
-          p.z+=.49*cos(time*1.46);
+          p.xz+=vec2(sin(time*1.5),cos(time*1.46))*.26+uWind*t*(5.4+effect.z);
           vec3 leaf=mix(vec3(1.,.38,.52),uLeaves.rgb,uLeaves.a);
           float drift=(1.-smoothstep(.25,.55,uLeaves.b)*uLeaves.a)*(1.-.86*uCover);
           vColor=vec4(leaf,.79*drift*smoothstep(0.,.15,t)*(1.-smoothstep(.81,1.,t)));

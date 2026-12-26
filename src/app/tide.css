@@ -1,0 +1,27 @@
+.tide .tide-setting { color:var(--blue);font:13px var(--mono);float:right; }
+.tide .payloads { grid-template-columns: repeat(4, minmax(0,1fr)); }
+.tide .payloads button { padding:6px 2px; }
+.tide .lab-hint { margin:6px 0; }
+.pour textarea { color:var(--mint); font:14px/1.2 var(--mono); width:100%; resize:vertical; background:#091521; padding:8px; border:1px solid var(--line); }
+.pour .pour-use { padding:5px 12px; border:1px solid var(--line); color:var(--gold); border-radius:6px; }
+.tide .flight-profile svg { max-height:212px; }
+.tide .flight-profile p { margin:2px 0; }
+.tide .flight-inputs { display:grid; gap:6px 22px; margin:8px 0 0; }
+.tide .flight-profile { min-height:316px; margin:8px 0; }
+.tide .flight-profile input { width:100%; accent-color:var(--mint); padding:0; }
+.tide .flight-profile svg { margin:6px auto; font-weight:500; font-size:12px; fill:#c4d5ed; }
+.tide .tide-gauges { display:flex; gap:4px 10px; justify-content:space-between; flex-wrap:wrap; font-size:12px; color:var(--muted); }
+.tide .tide-gauges b { color:var(--ink); font-family:var(--mono); }
+.tide .cascade-events { display:flex; justify-content:space-between; gap:3px; flex-wrap:wrap; }
+.tide summary { cursor:pointer; color:var(--blue); }
+.tide pre { font:12px/1.5 var(--mono); white-space:pre-wrap; overflow-wrap:anywhere; }
+.tide .modal-actions { display:flex; justify-content:flex-end; gap:10px; padding-block:6px; }
+.tide .modal-actions button { color:var(--ink); padding:6px 14px; border-radius:6px; border:1px solid var(--line); }
+.tide .modal-actions .primary { background:var(--gold); color:#131c2b; }
+@media(max-width:510px) {
+  .tide .flight-inputs { gap:6px 12px; font-size:12px; }
+  .tide .flight-profile { padding:8px; min-height:294px; }
+  .tide .cascade-events { display:grid; grid-template-columns: repeat(3,1fr); }
+  .tide .payloads { grid-template-columns:1fr 1fr; }
+  .tide .flight-inputs .tide-setting { font-size:11px; }
+}

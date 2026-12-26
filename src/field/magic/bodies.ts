@@ -1,7 +1,9 @@
 import * as T from 'three'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
-import { batch, commit, TAU } from '../../rendering/shared'
-import type { Lighting } from './lighting'
+import type { SceneBody } from '../../contracts'
+import { batch, commit, STEP, TAU } from '../../rendering/shared'
+import { halfHeight, surfaceAttributes, surfaceFragment, surfaceVertex, writeSurface } from '../../rendering/surface'
+import { linear, type Lighting } from './lighting'
 import type { BodyTrace } from './trails'
 
 // Octagonal girdle and split crown facets. The proportions of the full
@@ -34,12 +36,14 @@ function crystal() {
 }
 
 const vertexShader = /* glsl */`
+  ${surfaceVertex}
   varying vec3 p, n, tint, eye;
   #ifdef GEM
     attribute vec3 bary;
     varying vec3 edge;
   #endif
   void main(){
+    readSurface();
     p=position;
     tint=instanceColor;
     vec4 world=instanceMatrix*vec4(position,1.);
@@ -54,6 +58,7 @@ const vertexShader = /* glsl */`
   }`
 
 const fragmentShader = /* glsl */`
+  ${surfaceFragment}
   uniform float clock;
   varying vec3 p, n, tint, eye;
   #ifdef GEM
@@ -103,12 +108,16 @@ const fragmentShader = /* glsl */`
         float inlay=1.-smoothstep(.02,.046,abs(frame-.78));
         inlay+=1.-smoothstep(.02,.05,abs(d-.58));
         inlay+=1.-smoothstep(.28,.33,d);
-        rgb=rgb*.68+vec3(1.,.62,.24)*inlay*(.45+light*.48);
+        if(vDetails.w<.5 && vDetails.x<2.5)
+          rgb=rgb*.68+vec3(1.,.62,.24)*inlay*(.45+light*.48);
       #else
         float band=sin(p.y*5.+p.x*3.2+sin(p.z*4.2+p.y)*.89);
         rgb*=.61+.12*band;
         rgb+=tint*(1.-smoothstep(.06,.19,abs(band-.34)))*.36;
       #endif
+    #endif
+    #ifndef ORB
+      rgb=surfaceColor(rgb,p);
     #endif
     #ifdef GEM
       gl_FragColor=vec4(rgb,.79+.16*rim+.05*seam);
@@ -119,7 +128,7 @@ const fragmentShader = /* glsl */`
   }`
 
 export function createBodies(scene: T.Scene, low: boolean, lighting: Lighting) {
-  const uniforms = { clock: { value: 0 } }
+  const uniforms = { clock: { value: 0 }, simSeconds: { value: 0 } }
   function make(geometry: T.BufferGeometry, kind: string) {
     return batch(scene, geometry, new T.ShaderMaterial({
       uniforms, vertexShader, fragmentShader, defines: { [kind]: true },
@@ -135,6 +144,8 @@ export function createBodies(scene: T.Scene, low: boolean, lighting: Lighting) {
     Crystal: gem, Shard: gem,
   }
   const all = [gem, meshes.Light, meshes.Cube, meshes.Stone]
+  for (const mesh of [gem, meshes.Cube, meshes.Stone]) surfaceAttributes(mesh)
+  const fragmentTint = new T.Color()
   const matrix = new T.Matrix4(), scale = new T.Vector3(), pos = new T.Vector3()
   const rotation = new T.Quaternion()
   function reset() {
@@ -143,28 +154,35 @@ export function createBodies(scene: T.Scene, low: boolean, lighting: Lighting) {
   reset()
   return {
     reset,
-    upload(traces: ReadonlyMap<number, BodyTrace>, tick: number, time: number) {
+    upload(traces: ReadonlyMap<number, BodyTrace>, tick: number, time: number, debris: readonly SceneBody[]) {
       uniforms.clock.value = time
+      uniforms.simSeconds.value = tick * STEP
       reset()
       const count = traces.size
       const density = Math.min(1.22, Math.sqrt(42 / Math.max(1, count)))
-      for (const { body, birth, tint } of traces.values()) {
+      function draw(body: SceneBody, birth: number, tint: T.Color) {
         const { position, shape, rotation: q, size, handle } = body
-        const mesh = meshes[shape]
-        const orb = shape === 'Light', shard = shape === 'Shard'
+        const plasma = shape === 'Plasma'
+        const orb = shape === 'Light' || plasma, shard = shape === 'Shard'
+        const mesh = orb ? meshes.Light : shard || shape === 'Crystal' ? gem
+          : shape === 'Stone' ? meshes.Stone : meshes.Cube
+        if (mesh.count >= mesh.instanceMatrix.count) return
         const k = 1 - Math.pow(Math.max(0, 1 - (tick - birth + 1) / 8), 3)
-        const radius = size * (.38 + .62 * k)
-        if (shard) scale.set(.72, .91, .72).multiplyScalar(radius)
-        else scale.setScalar(radius)
+        const growth = shape === 'Light' || shard ? .38 + .62 * k : 1
+        const radius = size * growth
+        if (shard) scale.set(.72, 1 / 1.677, .72).multiplyScalar(radius)
+        else scale.set(radius, halfHeight(body) * growth, radius)
         matrix.compose(pos.copy(position), rotation.copy(q), scale)
+        if (!orb) writeSurface(mesh, body)
         mesh.setMatrixAt(mesh.count, matrix)
         mesh.setColorAt(mesh.count++, tint)
-        const h = Math.max(0, position.y - size)
+        const h = Math.max(0, position.y - halfHeight(body))
         if (!orb && h < 3.5)
           lighting.pool(position, tint, radius * (2.4 + h * .8), -.78 / (1 + 2 * h))
         if (orb || mesh === gem) {
           const phase = 4.71 * time + handle.id * 7.33
-          const r = radius * (orb ? 7.45 : shard ? 4.48 : 3.52)
+          const r = plasma ? .26 + Math.min(1.2, Math.sqrt(body.thermalJ ?? 0) * .025)
+            : radius * (orb ? 7.45 : shard ? 4.48 : 3.52)
           const gain = (orb ? 1 : .63) * density * (.94 + .14 * Math.sin(phase))
           lighting.flare(position, tint, r, gain, .25 * Math.sin(phase * .53))
           if (h < 7) lighting.pool(position, tint, r + .32 * h, gain * .35 / (1 + h * .84))
@@ -174,6 +192,8 @@ export function createBodies(scene: T.Scene, low: boolean, lighting: Lighting) {
           }
         }
       }
+      for (const { body, birth, tint } of traces.values()) draw(body, birth, tint)
+      for (const b of debris) draw(b, tick, linear(b.color, fragmentTint))
       for (const mesh of all) commit(mesh)
     },
     dispose() {

@@ -2,14 +2,22 @@ import RAPIER from '@dimforge/rapier3d-compat'
 import { color, vec3 } from '../contracts/values'
 import type { BodyKind, Color, EntityHandle, Vec3 } from '../contracts/values'
 import type { SceneBody, SceneRole } from '../contracts/world'
+import { crystalHull } from '../contracts/crystal'
+import { SUBSTANCE, type Material } from '../contracts/materials'
+import { materialReading, stockFuel } from './enthalpy'
 import { CHARACTER_HEIGHT, CHARACTER_RADIUS, type FieldCharacter, type FieldOptions } from './field'
 import { copy } from './guards'
 
 export const DT = 1 / 60
 export const MAX_SPEED = 48
 export const MAX_FORCE = 600
+export const FIELD_CAPACITY_J = 128
 
-const MATERIALS = {
+export const MATERIALS = {
+  Ice:     { size: 0.22, mass: 0.25, gravity: 1, tint: color(.53, .88, 1) },
+  Metal:   { size: 0.18, mass: 0.35, gravity: 1, tint: color(.58, .68, .79) },
+  Glass:   { size: 0.25, mass: 0.50, gravity: 1, tint: color(.57, .96, .89) },
+  Plasma:  { size: 0.045, mass: 0.008, gravity: 1, tint: color(.49, .86, 1) },
   Light:   { size: 0.16, mass: 0.25, gravity: 0, tint: color(1, 0.82, 0.46) },
   Shard:   { size: 0.19, mass: 0.35, gravity: 0, tint: color(0.64, 0.6, 1) },
   Stone:   { size: 0.35, mass: 1.4, gravity: 1, tint: color(0.44, 0.5, 0.57) },
@@ -25,9 +33,12 @@ const solidGroup = (SOLID << 16) | TERRAIN | SOLID | SPARK
 const sparkGroup = (SPARK << 16) | TERRAIN | SOLID
 const characterGroup = (CHARACTER << 16) | SOLID | SPARK
 const UPRIGHT = { x: 0, y: 0, z: 0, w: 1 }
-const isSpark = (shape: BodyKind) => shape === 'Light' || shape === 'Shard'
+export const isField = (shape: BodyKind) => shape === 'Light' || shape === 'Shard'
+const isSpark = (shape: BodyKind) => isField(shape) || shape === 'Plasma'
+export const speedLimit = (body: Body) => body.shape === 'Plasma' ? 120 : MAX_SPEED
 
 export interface Body {
+  packing?: SceneBody['packing']
   handle: EntityHandle
   role: SceneRole | 'floor' | 'obstacle' | 'character'
   character?: FieldCharacter
@@ -36,10 +47,32 @@ export interface Body {
   collider: RAPIER.Collider
   size: number
   mass: number
+  material: Material
+  thermalMass: number
+  measuredHull?: boolean
+  verticalGuide?: boolean
+  displacedM3?: number
+  airFraction?: number
+  buoyancyN?: number
+  boilingC?: number
+  fuelJ: number
+  burning: boolean
+  liquid: boolean
+  flowing?: boolean
+  solidHalfHeight?: number
+  halfHeight: number
+  integrity: number
+  stressPa: number
+  fragment: boolean
+  conjured: boolean
   charge: number
+  heat: number
+  age: number
+  spent: boolean
   damage: number
   motionPaid: number
   motionCredit: number
+  fieldReserveJ: number
   color: Color
   dynamic: boolean
   start: Vec3
@@ -50,7 +83,7 @@ export interface Body {
 // Reads and contacts may cross casts. A foreign summon cannot be controlled,
 // even indirectly through a joint connected to a shared prop.
 export function canControl(body: Body, owned: ReadonlySet<Body>): boolean {
-  return body.role !== 'character' && (body.role !== 'summoned' || owned.has(body))
+  return body.role !== 'character' && (!body.conjured || owned.has(body))
 }
 
 export function sceneRole(role: Body['role']): role is SceneRole {
@@ -77,7 +110,7 @@ export function checkSpawnDensity(owned: Iterable<Body>, shape: BodyKind, at: Ve
     const { x, y, z } = body.position
     if ((x - at.x) ** 2 + (y - at.y) ** 2 + (z - at.z) ** 2 > 1) continue
     if (++count >= limit) {
-      const group = spark ? 'Light 和 Shard' : 'Cube、Stone 和 Crystal'
+      const group = spark ? 'Light、Shard 和 Plasma' : 'Cube、Stone 和 Crystal'
       throw new Error(`召唤点过密，半径 1 米内的 ${group} 合计最多 ${limit} 个`)
     }
   }
@@ -90,6 +123,12 @@ export function snapshot(body: Body): SceneBody {
   const velocity = copy(rigid.linvel())
   return {
     handle, role, shape, size, color,
+    ...(body.packing ? {packing:body.packing}:{}),
+    ...materialReading(body),
+    flowing: body.flowing,
+    massKg: body.mass, thermalJ: body.heat, stressPa: body.stressPa,
+    displacedM3: body.displacedM3, buoyancyN: body.buoyancyN, airFraction:body.airFraction,
+    kineticJ: body.mass * (velocity.x ** 2 + velocity.y ** 2 + velocity.z ** 2) / 2,
     position: copy(body.position), velocity, rotation: { x, y, z, w },
     momentum: body.mass * Math.hypot(velocity.x, velocity.y, velocity.z),
     charge: body.charge, damage: body.damage,
@@ -101,7 +140,8 @@ export function movingTarget(seconds: number): Vec3 {
 }
 
 type Block = Pick<FieldOptions['obstacles'][number], 'halfX' | 'halfZ' | 'height' | 'yaw'> & Pick<FieldOptions, 'elevation'>
-type Spawn = [Body['role'], BodyKind, Vec3, Block?]
+type Sample = Pick<FieldOptions['props'][number], 'size' | 'massKg' | 'verticalGuide'>
+type Spawn = [Body['role'], BodyKind, Vec3, Block?, { mass: number; size: number; material: Material; conjured: boolean }?, Sample?]
 export const SCENE: Spawn[] = [
   ['floor', 'Stone', vec3(0, -0.4, 0)],
   ['focus', 'Crystal', vec3(0, 1.65, 0)],
@@ -118,35 +158,30 @@ export const SCENE: Spawn[] = [
 function geometry(shape: BodyKind, size: number): RAPIER.ColliderDesc {
   if (shape === 'Cube') return RAPIER.ColliderDesc.cuboid(size, size, size)
   if (shape !== 'Crystal') return RAPIER.ColliderDesc.ball(size)
-  const height = size * (1.275 / 0.76)
-  const vertices = [0, height, 0, 0, -height, 0]
-  for (let i = 0; i < 8; i++) {
-    const angle = i * Math.PI / 4
-    const x = size * Math.cos(angle), z = size * Math.sin(angle)
-    vertices.push(x, size * 0.46, z, x, -size * 0.46, z)
-  }
-  const crystal = RAPIER.ColliderDesc.convexHull(new Float32Array(vertices))
+  const crystal = RAPIER.ColliderDesc.convexHull(crystalHull(size))
   if (!crystal) throw new Error('无法构建水晶碰撞体')
   return crystal
 }
 
-export function spawn(world: RAPIER.World, handle: EntityHandle, ...[role, shape, at, block]: Spawn): Body {
-  const material = MATERIALS[shape]
+export function spawn(world: RAPIER.World, handle: EntityHandle, ...[role, kind, at, block, piece, sample]: Spawn): Body {
+  const material = MATERIALS[kind]
+  const shape = kind === 'Glass' || kind === 'Ice' || kind === 'Metal' ? 'Cube' : kind
   const character = role === 'character'
   const focus = role === 'focus'
   const target = role === 'fixed' || role === 'moving'
-  const size = block ? Math.max(block.halfX, block.halfZ, block.height / 2)
-    : character ? CHARACTER_RADIUS : focus ? 0.76 : target ? 0.65 : material.size
+  const size = piece ? piece.size : block ? Math.max(block.halfX, block.halfZ, block.height / 2)
+    : character ? CHARACTER_RADIUS : focus ? sample?.size ?? .76 : target ? 0.65 : sample?.size ?? material.size
   const tint = role === 'fixed' ? color(1, 0.63, 0.34)
     : role === 'moving' ? color(0.95, 0.45, 0.65) : material.tint
 
   const terrain = role === 'floor' || role === 'obstacle'
-  const mass = focus ? 2 : material.mass
+  const mass = piece?.mass ?? sample?.massKg ?? (focus ? 2 : material.mass)
+  const substance = piece?.material ?? (target ? 'Metal' : SUBSTANCE[kind])
   const descriptor = terrain || role === 'fixed' ? RAPIER.RigidBodyDesc.fixed()
     : role === 'moving' || character ? RAPIER.RigidBodyDesc.kinematicPositionBased()
     : RAPIER.RigidBodyDesc.dynamic()
       .setGravityScale(focus ? 0 : material.gravity)
-      .setLinearDamping(focus ? 0.95 : 0.22)
+      .setLinearDamping(focus ? 0.95 : isField(shape) ? 0.22 : 0)
       .setAngularDamping(0.65)
       .setCcdEnabled(true)
   if (block?.yaw) {
@@ -164,12 +199,20 @@ export function spawn(world: RAPIER.World, handle: EntityHandle, ...[role, shape
       .setMass(mass)
       .setCollisionGroups(spark ? sparkGroup : solidGroup)
       .setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS)
-  geometryDesc.setFriction(0.65).setRestitution(spark ? 0.42 : 0.06)
+  geometryDesc.setFriction(0.65).setRestitution(shape === 'Plasma' ? 0 : spark ? 0.42 : 0.06)
   const rigid = world.createRigidBody(descriptor.setTranslation(at.x, at.y, at.z))
   const collider = world.createCollider(geometryDesc, rigid)
+  if (sample?.verticalGuide) rigid.setEnabledTranslations(false,true,false,true)
   return {
     handle, role, shape, rigid, collider, size, color: Object.freeze(tint),
-    mass: rigid.isDynamic() ? mass : 0, charge: 0, damage: 0, motionPaid: 0, motionCredit: 0,
+    verticalGuide: sample?.verticalGuide,
+    measuredHull: sample?.massKg !== undefined || sample?.size !== undefined,
+    material: substance, thermalMass: mass, fuelJ: stockFuel(substance, mass), burning: false,
+    liquid: false, halfHeight: size, integrity: piece ? 0 : 1, stressPa: 0,
+    fragment: !!piece, conjured: piece?.conjured ?? role === 'summoned',
+    mass: rigid.isDynamic() ? mass : 0, charge: 0, heat: 0, age: 0, spent: false, damage: 0, motionPaid: 0, motionCredit: 0,
+    // Set aside 8 of the 32 creation MP for the first acceleration of legacy fields.
+    fieldReserveJ: role === 'summoned' && isField(shape) ? FIELD_CAPACITY_J : 0,
     dynamic: rigid.isDynamic(), start: at, position: copy(rigid.translation()), incoming: vec3(0, 0, 0),
   }
 }

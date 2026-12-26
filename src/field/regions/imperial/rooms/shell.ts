@@ -59,22 +59,13 @@ function windowBay(m: Masonry, x: number,y: number,z: number,w: number,h: number
   }
 }
 
-function doorLeaves(m: Masonry, plan: Layout) {
+function doorFrame(m: Masonry, plan: Layout) {
   const { imperial,accent } = plan, w = imperial ? 2.86 : 2.1, h = imperial ? 3.44 : 2.81
-  m.panel(0,0,.078,w+.31,h+.29,dark)
   for (const s of [-1,1]) {
-    m.panel(s*w/4,.03,.083,w*.49,h,imperial ? red : wood,undefined,dark)
-    m.panel(s*(w/2-.19),.25,.112,.052,h-.52,gold)
     m.box(s*(w/2+.08),h*.51,.13,.18,h+.17,.22,wood)
-    for (const y of [.22,h-.26]) {
-      m.panel(s*w/4,y,.11,w*.446,.05,gold)
-      for (let i=0;i<4;i++) m.panel(s*(.16+i*(w-.71)/7),y+(y<1 ? .18 : -.18),.125,.085,.085,gold)
-    }
   }
   m.box(0,h+.12,.18,w+.73,.26,.38,accent)
   m.panel(0,h,.38,w+.64,.055,gold)
-  sunSeal(m,0,h*.49,.138,.65)
-  ring(m,0,h*.49,.139,.68,.033,gold)
   for (const s of [-1,1]) lantern(m,s*(w/2+.49),h-.27,.33,.226)
 }
 
@@ -88,6 +79,11 @@ export function enclose(plan: Layout) {
     const x = [0,w+.17,0,-w-.17][i], z = [-d-.17,0,d+.17,0][i]
     // Fix the shell to the foundation, including the wall beside the stairs.
     plan.place(x,z,2*span+.67,.34,h+.33,m => {
+      if (i===2) {
+        m.frame(0,0,d-.16,Math.PI)
+        doorFrame(m,plan)
+        return
+      }
       const face = .171
       m.panel(0,-.08,face,2*span+.06,h+.24,panel,undefined,imperial ? 0x431a38 : 0xf9d698)
       m.box(0,.47,face+.01,2*span,.94,.065,wood)
@@ -100,7 +96,6 @@ export function enclose(plan: Layout) {
         const width = 2*span/n, u = (j+.5)*width-span
         m.panel(u,.33,face+.054,width-.29,.37,imperial ? red : 0x984336)
         m.box(u-width/2,h/2,face+.048,.17,h,.2,imperial ? red : wood)
-        if (i===2 && Math.abs(u)<2.58) continue
         if (i%2 && (j>0 && j<n-1 || imperial)) {
           const height = Math.min(h-2.28,imperial ? 3.56 : 2.34)
           windowBay(m,u,1.12,face+.13,width*.76,height,imperial)
@@ -112,10 +107,6 @@ export function enclose(plan: Layout) {
       }
       m.box(0,h-.3,face+.13,2*span,.71,.42,eave)
       m.panel(0,h-.48,face+.35,2*span,.09,accent)
-      if (i===2) {
-        m.frame(0,0,d-.16,Math.PI)
-        doorLeaves(m,plan)
-      }
     },yaw,0)
     plan.overhangs.push({ x,z,yaw,halfX:span+.33,halfZ:.401,base:1.01,height:h })
   }

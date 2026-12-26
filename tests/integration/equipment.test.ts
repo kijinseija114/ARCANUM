@@ -165,7 +165,12 @@ describe('equipment in real casts', () => {
     advance(15)
     expect(game.active[0].aim).toEqual(distant.point)
     game.dispel()
-    expect(game.cast(true, distant, true)).toBe(true)
+    // The first shot has moved the mage back. Keep testing the exact 23 m
+    // boundary, now measured from the actual post-recoil position.
+    const { x, z } = game.actor.position
+    expect(z).toBeGreaterThan(6)
+    expect(game.cast(true, distant, true)).toBe(false)
+    expect(game.cast(true, { point: vec3(x, 0, z - 23) }, true)).toBe(true)
     advance(50, { ...still, forward: -1 })
     expect(game.prepared).toHaveLength(0)
     expect(game.reserved).toBe(0)
@@ -273,8 +278,8 @@ describe('equipment in real casts', () => {
     expect(game.journey.complete).toBe(false)
     expect(game.journey.read(game.frame).label).toContain(game.spent.toLocaleString('en-US'))
     advance(210)
-    expect(game.lastCost).toBe(25235)
-    expect(game.spent).toBe(50470)
+    expect(game.lastCost).toBe(25245)
+    expect(game.spent).toBe(50615)
     expect(game.journey.complete).toBe(true)
     expect(game.reserved).toBe(0)
     advance(1200)

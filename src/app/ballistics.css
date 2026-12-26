@@ -1,0 +1,73 @@
+.ballistics .modal-body { line-height: 1.6; }
+.payloads, .flight-inputs, .flight-stats { display: grid; gap: 9px; }
+.payloads { grid-template-columns: repeat(3, 1fr); }
+.payloads button {
+  display: flex; gap: 6px; align-items: baseline; justify-content: center; flex-wrap: wrap;
+  padding: 10px 3px; border: 1px solid var(--line); border-radius: 5px; color: var(--ink);
+}
+.payloads button[aria-pressed=true] { border-color: #ccab75; background: #362e2566; color: var(--gold); }
+.payloads small { font: 12px var(--mono); color: var(--muted); }
+.flight-inputs { grid-template-columns: 1fr 1fr; margin: 18px 0 4px; column-gap: 28px; }
+.flight-inputs label { color: #cddeef; }
+.flight-inputs output { font: 13px var(--mono); float: right; color: var(--blue); }
+.ballistics .flight-inputs input { width: 100%; padding: 0; margin: 0; accent-color: #e7c68e; display: block; }
+.flight-profile { padding: 12px; margin: 12px 0; border-radius: 6px; background: #091220; min-height: 205px; }
+.flight-profile[aria-busy=true] { opacity: .65; }
+.vent-control { margin-top: 8px; display: flex; align-items: center; gap: 8px; color: var(--ink); }
+.ballistics .vent-control input { accent-color: var(--gold); margin: 0; }
+.flight-profile p { color: var(--mint); margin-top: 8px; }
+.flight-caption { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.flight-caption strong { color: var(--gold); }
+.flight-profile svg { width: 100%; display: block; margin: 6px auto 12px; }
+.flight-stats { grid-template-columns: repeat(4, 1fr); font-size: 12px; }
+.flight-stats b { display: block; color: var(--ink); font: 14px/1.7 var(--mono); }
+.specimens { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
+.specimens button { flex-direction: column; align-items: center; padding: 7px 2px; gap: 0; }
+.specimens button[aria-pressed=true] small { color: inherit; }
+.lab-hint { margin: 10px 0; color: var(--ink); }
+.lab-inputs { grid-template-columns: repeat(auto-fit, minmax(146px, 1fr)); gap: 4px 16px; margin-top: 12px; }
+.lab-inputs small, .lab-parameters { font-size: 12px; color: var(--muted); }
+.lab-parameters, .lab-legend { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 3px 12px; margin: 8px 0; }
+.lab-legend { color: #ffcf81; }
+.lab-legend span + span { color: #77d7ff; }
+.lab-profile .flight-stats { padding-top: 8px; border-top: 1px solid var(--line); }
+.lab-profile svg { margin: 8px 0 0; }
+.lab-profile .flight-caption { gap: 4px 16px; }
+.cascade .payloads { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.cascade input[type=range], .reignite input[type=range] { width: 100%; accent-color: var(--gold); margin: 0; }
+.cascade-events { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px; }
+.cascade-events button { color: var(--blue); padding: 6px; text-decoration: underline; text-underline-offset: 3px; }
+.cascade-events button:disabled { color: var(--muted); text-decoration: none; }
+.reignite .flight-profile { min-height: 272px; }
+.reignite .flight-caption { gap: 2px 8px; }
+.reignite .flight-profile [role=status] { padding: 80px 5%; text-align: center; }
+.reignite progress { display: block; width: 100%; accent-color: var(--mint); margin: 10px 0; }
+.reignite .cascade-events button[aria-current=step] { color: var(--gold); }
+.burn-ledger { display:flex; flex-wrap:wrap; justify-content:space-between; gap:3px 8px; padding-top:7px; margin-top:8px; border-top:1px solid #304052; color:var(--muted); font-size:12px; }
+.burn-ledger b { color:var(--ink); font:13px var(--mono); }
+.reignite .payloads { grid-template-columns:repeat(4,minmax(0,1fr)); }
+@media (max-width:520px) { .reignite .payloads { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+.burn-plots { display: grid; grid-template-columns: minmax(0, 180px) minmax(0, 1fr); gap: 16px; align-items: center; margin: 8px 0; }
+.burn-plots svg { margin: 0; }
+.burn-history { display: grid; gap: 6px; }
+.burn-history b { font: 14px var(--mono); }
+.burn-history > .flight-caption, .burn-plots + .flight-caption { font-size: 12px; }
+.oxygen-section div { display: flex; align-items: center; gap: 5px; padding: 0 6px; font-size: 12px; }
+.oxygen-section i { flex: 1; height: 6px; border-radius: 3px; background: linear-gradient(90deg,hsl(5 50% 36%),hsl(60 50% 36%),hsl(116 50% 36%),hsl(171 50% 36%)); }
+.burn-outcome { margin: 6px 0 0; color: var(--ink); }
+@media (max-width: 540px) {
+  .burn-plots { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .oxygen-section { width: 158px; justify-self: center; }
+  .reignite .cascade-events button { padding: 6px 0; font-size: 12px; }
+}
+@media (max-width: 490px) {
+  .cascade .payloads { grid-template-columns: repeat(2, 1fr); }
+  .cascade .lab-profile svg text { font-size: 14px; }
+  .flight-inputs { column-gap: 12px; }
+  .flight-inputs label, .flight-inputs output { font-size: 12px; }
+  .flight-inputs output { float: none; display: block; margin-top: 4px; }
+  .flight-stats { grid-template-columns: 1fr 1fr; }
+  .payloads button { flex-direction: column; align-items: center; }
+  .lab-inputs { grid-template-columns: 1fr 1fr; }
+  .lab-profile svg text { font-size: 18px; }
+}

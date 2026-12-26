@@ -231,6 +231,9 @@ kbd, code, time, .mono { font-family: var(--mono); font-weight: 400; }
   box-shadow: 0 2px 14px #03071728;
 }
 .stage-controls .icon-btn { color: #cfdaea; height: 29px; width: 31px; }
+.physics-open { color: var(--gold); display: flex; gap: 6px; padding: 7px; font-size: 12px; align-items: center; white-space: nowrap; }
+.physics-open:hover { background: #e2c4861f; }
+@container (max-width: 440px) { .physics-open span { display: none; } }
 .camera-help {
   position: absolute; right: -1px; top: calc(100% + 8px); z-index: 2; pointer-events: none; white-space: nowrap;
   background: #071122e6; border: 1px solid #9dbcda3a; border-radius: 5px;

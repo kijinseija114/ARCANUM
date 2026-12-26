@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises'
-import { expect, test, type Page } from '@playwright/test'
+import { expect, isolate, test, type Page } from './fixture'
 import AxeBuilder from '@axe-core/playwright'
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
@@ -8,8 +8,9 @@ const result = (page: Page) => page.locator('.travel-result')
 const cast = (page: Page) => button(page, '施法 F5')
 
 async function openWorkshop(page: Page) {
-  await page.goto('/')
+  await page.goto('/#workshop')
   await expect(page.getByTestId('phase')).toHaveText('预演', { timeout: 45000 })
+  await button(page, '编写法术').click()
 }
 async function sample(page: Page, name: string) {
   await button(page, '法术库').click()
@@ -203,6 +204,7 @@ test.describe('旅行法术工坊', () => {
     expect(svg.includes('let count')).toBe(false)
     const recipient = await browser.newContext({ baseURL, viewport: { width: 390, height: 844 }, hasTouch: true })
     try {
+      await isolate(recipient)
       const second = await recipient.newPage()
       await openWorkshop(second)
       await button(second, '导入与导出').tap()
@@ -272,6 +274,7 @@ test.describe('旅行法术工坊', () => {
       const context = await browser.newContext({ baseURL, hasTouch: touch, viewport: touch
         ? { width: 390, height: 844 } : { width: 1280, height: 800 } })
       try {
+        await isolate(context)
         const page = await context.newPage()
         const hud = page.getByTestId('village-hud')
         const press = (label: string) => touch ? button(page, label).tap() : button(page, label).click()

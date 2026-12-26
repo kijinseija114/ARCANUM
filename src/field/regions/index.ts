@@ -27,7 +27,7 @@ export async function loadRegion(id: RegionId, address?: string) {
   }
   const height = model.walkHeight ?? (wild(id) ? (x: number, z: number) => groundHeight(id, x, z) : flat)
   const edge = model.room ? Math.max(model.room.halfX,model.room.halfZ) : regionEdge(id)
-  return { id, model, area: terrain(model.obstacles, height, model.overhangs, edge, !!model.room) } as const
+  return { id, model, area: terrain(model.obstacles, height, model.overhangs, edge, !!model.room, model.room,id) } as const
 }
 
 export type Region = Awaited<ReturnType<typeof loadRegion>>

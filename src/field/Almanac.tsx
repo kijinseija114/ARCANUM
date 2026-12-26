@@ -1,5 +1,5 @@
 import { CalendarDays, ChevronRight, Cloud, CloudFog, CloudRain, Moon, MoonStar, Snowflake, Sun, Sunrise, Sunset } from 'lucide-react'
-import { seasons, timeText, waitingTimes, weatherNames, weathers, type Sky } from './calendar'
+import { seasons, timeText, waitingTimes, weatherNames, weathers, windText, type Sky } from './calendar'
 import type { MenuProps } from './Panels'
 import './almanac.css'
 
@@ -19,8 +19,8 @@ export function ClockButton({ info: { sky }, session }: Pick<MenuProps, 'info' |
   </button>
 }
 
-export function Almanac({ info: { sky }, session }: MenuProps) {
-  const { month, year, date, minute, season, weather, sunrise, sunset } = sky
+export function Almanac({ info: { sky, room }, session }: MenuProps) {
+  const { month, year, date, minute, season, weather, sunrise, sunset, wind } = sky
   const Icon = emblem(sky), Next = emblem({ sunrise, sunset, weather: sky.next, minute: sky.nextSlot % 1440 })
   const times = waitingTimes(sky)
   const percent = (m: number) => m / 1440 * 100 + '%'
@@ -30,7 +30,11 @@ export function Almanac({ info: { sky }, session }: MenuProps) {
   ] as const
   return <div className="v-almanac">
     <div className="v-almanac-now">
-      <div><time>{timeText(minute)}</time><span>{year}年{month}月{date}日 · {seasons[season]}季</span></div>
+      <div>
+        <time>{timeText(minute)}</time>
+        <span>{year}年{month}月{date}日 · {seasons[season]}季</span>
+        <small>{room ? '室内 · 静风' : windText(wind)}</small>
+      </div>
       <strong><Icon size={30} strokeWidth={1.5}/>{weatherNames[weather]}</strong>
     </div>
     <div className="v-sun-hours">

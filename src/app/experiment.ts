@@ -2,10 +2,13 @@ import {
   sameEntity, type EntityHandle, type ExecutionTrace, type ResourceBudget, type RuntimeSnapshot,
   type SceneBody, type Simulation, type VMEvent, type VirtualMachine, type WorldFrame,
 } from '../contracts'
+import { vec3 } from '../contracts/values'
 import { createVM } from '../vm'
 import type { ArenaView } from '../rendering'
 import { Trial, type Challenge, type Progress } from './challenges'
 import type { Program } from './program'
+import type { LabRecipe } from './materials'
+import { materialNames } from './matterReading'
 
 export interface Entry {
   id: number
@@ -39,11 +42,15 @@ export const phaseTitle: Record<Phase, string> = {
 }
 
 export const roleLabels = {
-  focus: '中心晶体', fixed: '固定靶', moving: '移动靶', test: '测试物', summoned: '召唤物',
+  focus: '中心晶体', fixed: '固定靶', moving: '移动靶', test: '测试物', summoned: '召唤物', debris: '碎片',
 }
-export const shapeLabels = { Light: '星光', Crystal: '晶体', Cube: '方块', Stone: '岩石', Shard: '棱晶' }
+export const shapeLabels = { Light: '星光', Crystal: '晶体', Cube: '方块', Stone: '岩石', Shard: '棱晶', Plasma: '等离子体',
+  Ice: '冰块', Glass: '玻璃', Metal: '金属' }
 export function bodyLabel(body: SceneBody) {
-  return body.role === 'summoned' || body.role === 'test' ? shapeLabels[body.shape] + ' #' + body.handle.id : roleLabels[body.role]
+  const name = body.shape === 'Cube' && body.material && body.material !== 'Wood'
+    ? materialNames[body.material] : shapeLabels[body.shape]
+  if (body.role === 'debris' || body.fragment) return name + '碎片 #' + body.handle.id
+  return body.role === 'summoned' || body.role === 'test' ? name + ' #' + body.handle.id : roleLabels[body.role]
 }
 export function magicReading(value?: number) {
   if (value === undefined) return '—'
@@ -79,10 +86,11 @@ export class Experiment {
     private publish: (session: Session) => void,
   ) {}
 
-  load(program: Program, preview = false) {
+  load(program: Program, preview = false, crosswind = 0) {
     this.vm?.stop()
     this.logs = this.logs.map(e => e.nodeId ? { ...e, nodeId: undefined } : e)
     this.vm = createVM(program.code, this.world)
+    this.world.setWind?.(vec3(crosswind, 0, 0))
     this.arena.setCircle(program.svg, program.positions)
     this.rewind()
     this.record('build', program.name + ' 编译通过 · ' + program.graph.nodes.length + ' 枚符文 · ' + program.graph.edges.length + ' 条连线')
@@ -147,11 +155,20 @@ export class Experiment {
     this.record('vm', '启动施法 · 目标为' + bodyLabel(target) + ' · 预算 ' + this.vm.budget.mana.toLocaleString('en-US') + ' MP')
     this.reportFinish()
   }
-  cast() {
+  cast(sample?: LabRecipe['material']) {
     if (this.vm.status === 'running') this.vm.stop()
     this.rewind()
     this.begin()
     if (this.vm.status === 'running') this.advance(false)
+    // Inspect the specimen without changing the player's next casting target.
+    if (sample) {
+      const body = this.world.frame.bodies.find(b => sample === 'Cube'
+        ? b.role === 'test' && b.shape === 'Cube' : b.role === 'summoned')
+      if (body) {
+        this.selected = body.handle
+        this.arena.select(body.handle)
+      }
+    }
     this.update()
   }
   togglePause() {

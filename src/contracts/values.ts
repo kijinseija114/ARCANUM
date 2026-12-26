@@ -1,4 +1,4 @@
-export const BODY_KINDS = ['Light', 'Stone', 'Crystal', 'Shard', 'Cube'] as const
+export const BODY_KINDS = ['Light', 'Stone', 'Crystal', 'Shard', 'Cube', 'Plasma', 'Ice', 'Glass', 'Metal'] as const
 export type BodyKind = typeof BODY_KINDS[number]
 export const SCALARS = [
   'Int', 'Float', 'Bool', 'Vec2', 'Vec3', 'Color', 'Entity', 'BodyKind', 'CollisionEvent',

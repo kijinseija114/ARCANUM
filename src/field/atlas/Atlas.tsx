@@ -1,10 +1,9 @@
-import { Fragment, memo, useState } from 'react'
+import { memo, useState } from 'react'
 import {
   Castle, Church, Compass, Flag, Footprints, House, Landmark, LockKeyhole, MapPin, Navigation,
-  MountainSnow, Pickaxe, Sparkles, Sun, Trees, Trophy, Wheat,
+  MountainSnow, Pickaxe, Sparkles, Sun, Trees, Wheat,
 } from 'lucide-react'
-import { chapters, freeIndex, serial } from '../journey'
-import { GLIMMER } from '../objectives/glimmer'
+import { freeIndex } from '../journey'
 import type { MenuProps } from '../Panels'
 import { Chart } from './Chart'
 import { exits, regionIds, regions, roads, route, type RegionId } from './routes'
@@ -96,19 +95,8 @@ export function Atlas({ info, session }: MenuProps) {
         })}
       </section>
       <section className="atlas-chapters">
-        <button onClick={() => session.input.open('journey')}><Flag size={15}/>星栖村关卡<span>全部 ›</span></button>
-        <div>{chapters.map(({ id, title }, i) => {
-          const passed = info.marks[i]
-          return <Fragment key={id}><button title={'进入' + title} data-active={i === info.chapter && region === 'village' && !info.challenge.variantId}
-            onClick={() => void session.travel(i)}>
-            {passed ? <><Trophy size={14}/><span className="atlas-passed">已完成</span></>
-              : i === freeIndex ? <MapPin size={14}/> : <em>{serial(i+1)}</em>}
-            {title}
-          </button>
-          {id === GLIMMER.chapterId && <button title="进入微光委托" data-active={!!info.progress.glimmer}
-            onClick={() => void session.travel(i, undefined, GLIMMER)}><Sparkles size={14}/>微光委托</button>}
-          </Fragment>
-        })}</div>
+        <button onClick={() => session.input.open('journey')}><Flag size={16}/>星栖村关卡</button>
+        <button title="进入自由漫游" onClick={() => void session.travel(freeIndex)}><MapPin size={16}/>自由漫游</button>
       </section>
     </div>
   </div>

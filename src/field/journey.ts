@@ -1,8 +1,17 @@
+import { commonsField,commonsSites } from './commons'
 import { color, vec3, type SceneBody, type Vec3, type WorldFrame } from '../contracts'
 import type { FieldOptions } from '../world/field'
 import { horizontal, villageTerrain } from './motion'
 import { destinationFor, Glimmer, glimmerRules, isGlimmer, numberNear, type GlimmerProgress, type JourneyDestination } from './objectives/glimmer'
 import { flat } from './regions/height'
+import { freight, Salvage, type SalvageProgress } from './objectives/salvage'
+import { Firewatch, stores, type FireProgress } from './objectives/firewatch'
+import { boiler, feed, Steam, type SteamProgress } from './objectives/steam'
+import { Airplay, bathhouse, bathWater, type AirProgress } from './objectives/airplay'
+import { SmokeRescue, smokeProps, testHut, type SmokeProgress } from './objectives/smoke'
+import { Bridge, bridgeRig, type BridgeProgress } from './objectives/bridge'
+import { Crossing, ford, type CrossingProgress } from './objectives/crossing'
+import { River, riverRig, type RiverProgress } from './objectives/river'
 
 export const chapters = [
   { id: 'lantern', title: '点亮星灯', goal: '用魔法触碰广场上的三盏晶灯。', hint: '点击晶灯，或按空格自动瞄准。', slot: 0, place: '星灯广场' },
@@ -12,10 +21,20 @@ export const chapters = [
   { id: 'eclipse', title: '日月大祭', goal: '祭台周围同时聚集 90 个召唤物，参与的法术累计消耗 24,000 MP。', hint: '在中央金印布下日月天穹，等待天环交会。', slot: 4, place: '星见祭台' },
   { id: 'duet', title: '星海合奏', goal: '在金印布阵，向蓝印挥杖。两术同时各有 80 颗星，合计消耗 50,000 MP。', hint: '按两次 E 在金印布阵，紧接着按空格瞄准蓝印。', slot: 4, place: '双月天街' },
   { id: 'free', title: '自由漫游', goal: '从星栖村出发，沿路标探索各地。', hint: '走到路标前探索新区域，按 M 传送。', slot: 0, place: '星栖村' },
+  { id: 'salvage', title: '广场抢运', goal: '60 秒内把四件货物拉进金圈，贴地减速至 0.6 m/s 以下，保持半秒。碎片不能入库。运得重、停得稳、耗魔少，得分更高。', hint: '双按 E 布刹车阵，空格牵货向自己移动。', slot: 0, place: '星灯广场' },
+  { id: 'firewatch', title: '冰库救火', goal: '25 秒内扑灭两只木箱的火，让箱温连续 2 秒低于 200°C。任一箱完好度低于 60% 即失败。', hint: '双按 E 布阵压火，连按空格移热给冰。', slot: 0, place: '星灯广场' },
+  { id: 'steam', title: '蒸汽调压', goal: '30 秒内把表压稳定在 8 至 12 kPa，持续 4 秒。容器破裂或氧气占比低于 17% 即失败。', hint: '双按 E 布稳压阵，再按空格逐次加热。', slot: 0, place: '星灯广场' },
+  { id: 'airplay', title: '汽坊排险', goal: '40 秒内密闭蒸制，再开窗或破墙泄压。保全房屋可多得 300 分。', hint: '双按 E 从门口布阵，再按空格关门。', slot: 0, place: '星灯广场' },
+  { id: 'smoke', title: '回火警戒', goal: '35 秒内冷却木箱、排出未燃烟气。避免气相爆燃，保住房屋可加分。', hint: '用引热把热量移到石块，再用启扉开窗。', slot: 0, place: '星灯广场' },
+  { id: 'bridge', title: '冰桥试载', goal: '在水槽中央凝成冰带，打开活板，让 1 kg 试球在冰面停稳 1.5 秒。', hint: '用凝桥两次加厚冰带，再切换卸托。', slot: 0, place: '星灯广场' },
+  { id:'crossing', title:'踏冰渡渠', goal:'在南岸修补薄冰，沿冰面走到北岸。装备越重，冰面承受的力越大。', hint:'按两次空格补冰，等施法结束后按 W 直行。', slot:0, place:'星灯广场' },
+  { id:'river', title:'流火救冰', goal:'用 12,000 MP 保护冰渠。卸托后观察 8 秒，最后 2 秒全渠冰厚至少 3 mm。', hint:'双按 E 封壶，空格卸托。若热油入渠，按 2 再按空格补冰。', slot:0, place:'星灯广场' },
 ] as const
 export type Chapter = typeof chapters[number]
 export type ChapterId = Chapter['id']
 export const touchHints: Record<ChapterId, string> = {
+  river:'用锁壶布阵封口，再挥杖卸托。冰面变薄时改用护渠。',
+  crossing:'施放两次补冰，沿浅渠直走到北岸。',
   lantern: '轻点三盏晶灯，也可点「施法」自动瞄准。',
   wind: '左手推摇杆，右手同时轻点「施法」。',
   twins: '点「布阵」再点「确认」，在两枚金印各放一座。',
@@ -23,8 +42,15 @@ export const touchHints: Record<ChapterId, string> = {
   eclipse: '点「布阵」再点「确认」，待天环交会。',
   duet: '点「布阵」和「确认」，接着点「施法」。',
   free: '滑动屏幕转向，轻点地面施法。',
+  salvage: '点两次布阵刹车，再点货物拉向自己。',
+  firewatch: '点木箱移热给冰块。布阵压火，再点木箱降温。',
+  steam: '点「布阵」再点「确认」，点「施法」逐次加热。',
+  airplay: '点「布阵」再点「确认」，点「施法」关门。',
+  smoke: '点两次「施法」转移热量，再选启扉开窗。',
+  bridge: '用凝桥施法两次，切换到卸托后再施法。' ,
 }
-export const freeIndex = chapters.length - 1
+// Keep all medal chapters before free, and optional score runs after it.
+export const freeIndex = chapters.findIndex(chapter => chapter.id === 'free')
 export const lantern = (id: ChapterId) => id === 'lantern' || id === 'wind'
 export const serial = (n: number) => String(n).padStart(2, '0')
 const pads = [vec3(-4.4, 0, -.65), vec3(4.4, 0, -.65)]
@@ -32,15 +58,28 @@ const route = [vec3(0, 0, -1), vec3(-6, 0, -5.4), vec3(-13, 0, -7)]
 const altar = vec3(0, 0, -2.7)
 const duo = [vec3(-3.35, 0, -2.85), vec3(3.35, 0, -2.85)]
 
+import { roomPanels } from './regions/roomPanels'
+import { districtWater } from './waterways'
+
 export function fieldOptions(chapter: Chapter, area = villageTerrain): FieldOptions {
   const props: FieldOptions['props'][number][] = []
   if (area !== villageTerrain) {
     // Leave the practice blocks and chapter objectives at Starhaven. A
     // drifting crystal off the main road remains available for Entity spells.
-    if (!area.indoors) props.push({ role: 'focus', shape: 'Crystal', position: vec3(-3.6, 1.65, -2.4), color: color(.6, .73, 1) })
+    if (!area.indoors) {
+      const wintry=area.district==='snow' || area.district==='sanctum'
+      const tint=wintry?color(.44,.89,1):area.district==='mine'?color(.73,.52,1):
+        area.district==='farm' || area.district==='capital'?color(1,.63,.25):color(.45,1,.79)
+      props.push({role:'focus',shape:'Crystal',size:.314,
+        position:vec3(-3.6,1.51+area.height(-3.6,-2.4),-2.4),color:tint})
+    }
     const elevation = area.height === flat ? undefined : Float32Array.from({ length: 181 ** 2 },
       (_, i) => area.height(Math.floor(i / 181) / 2 - 45, (i % 181) / 2 - 45))
-    return { obstacles: area.walls, props, elevation }
+    const water=chapter.id==='free' && !area.indoors ? districtWater(area.district) : undefined
+    const obstacles=area.room ? roomPanels(area.room, area.walls) : area.district==='farm' ?
+      [...area.walls,...area.overhangs.map(o=>({...o,furnishing:true}))] : area.walls
+    return { obstacles,
+      props:props.concat(water?.props??[]), elevation,basins:water?.basins,vessels:water?.vessels }
   }
   const beacons = chapter.id === 'lantern' ? [[-3.85, -.65], [0, -4.25], [3.85, -.65]]
     : chapter.id === 'wind' ? [[-4.35, -1.2], [4.35, -1.2]] : []
@@ -52,12 +91,31 @@ export function fieldOptions(chapter: Chapter, area = villageTerrain): FieldOpti
   }
   // The free field also has a movable crystal and practice props for workshop
   // programs that take an Entity parameter rather than sampling the reticle.
-  if (chapter.id === 'free') {
-    props.push({ role: 'focus', shape: 'Crystal', position: vec3(0, 1.65, -2.7), color: color(.6, .73, 1) })
-    for (const sign of [-1, 1]) {
-      props.push({ role: 'test', shape: 'Cube', position: vec3(sign * 4.5, .42, -.5) })
-      props.push({ role: 'test', shape: 'Stone', position: vec3(sign * 5.6, .35, -1.8) })
-    }
+  if (chapter.id === 'bridge') return { ...bridgeRig, obstacles:[...area.walls,...bridgeRig.obstacles] }
+  if (chapter.id === 'crossing') return {basins:[ford],obstacles:area.walls,props:[]}
+  if (chapter.id === 'river') return {...riverRig,obstacles:[...area.walls,...riverRig.obstacles]}
+  if (chapter.id === 'smoke') {
+    return { obstacles: [...area.walls, ...testHut], props: smokeProps }
+  } else if (chapter.id === 'airplay') {
+    return { obstacles: [...area.walls, ...bathhouse], props: bathWater }
+  } else if (chapter.id === 'steam') {
+    return { obstacles: area.walls, props: feed, chambers: [boiler] }
+  } else if (chapter.id === 'firewatch') {
+    props.push(...stores)
+  } else if (chapter.id === 'salvage') {
+    props.push(...freight)
+  } else if (chapter.id === 'free') {
+    // Market stock on the west, a hot stone just out of the bathhouse
+    // stove, and a handcart's load. Keep the crossing itself clear.
+    props.push(
+      {role:'focus',shape:'Crystal',size:.33,position:vec3(-5.62,1.49,.31),color:color(1,.69,.37)},
+      {role:'test',shape:'Cube',packing:'slats',position:vec3(-5.64,.42,-1.05)},
+      {role:'test',shape:'Stone',position:vec3(-4.72,.29,-1.52),size:.276,massKg:4.2},
+      {role:'test',shape:'Cube',packing:'logs',position:vec3(4.5,.42,-.5)},
+      {role:'test',shape:'Stone',position:vec3(5.6,.35,-1.8)},
+      {role:'test',shape:'Stone',position:{...commonsSites.hearth},size:.205,massKg:2.25,heatJ:1368000},
+    )
+    return commonsField({ obstacles: area.walls, props })
   } else if (!beacons.length) {
     props.push({ role: 'focus', shape: 'Crystal', position: vec3(11, 1.65, 8), color: color(.6, .73, 1) })
   }
@@ -74,18 +132,26 @@ export interface CastReading {
 }
 export interface Landmark {
   position: Vec3
-  kind: 'lantern' | 'pad' | 'gate' | 'altar'
+  kind: 'lantern' | 'pad' | 'gate' | 'altar' | 'cargo'
   done: boolean
   primary: boolean
   prop?: SceneBody
   mode?: 'ground' | 'staff'
 }
 export interface ChallengeProgress {
+  river?:RiverProgress
+  crossing?:CrossingProgress
   value: number
   label: string
   finished: boolean
   marks: readonly Landmark[]
   glimmer?: GlimmerProgress
+  salvage?: SalvageProgress
+  fire?: FireProgress
+  steam?: SteamProgress
+  airplay?: AirProgress
+  smoke?: SmokeProgress
+  bridge?: BridgeProgress
 }
 
 // Trials consume measured contacts, positions, caster motion and VM cost.
@@ -94,6 +160,14 @@ export class Journey {
   readonly chapter: Chapter
   readonly destination: JourneyDestination
   private readonly variant?: Glimmer
+  private readonly salvage?: Salvage
+  private readonly fire?: Firewatch
+  private readonly steam?: Steam
+  readonly airplay?: Airplay
+  readonly smoke?: SmokeRescue
+  readonly bridge?: Bridge
+  readonly crossing?: Crossing
+  readonly river?: River
   private lit = new Set<number>()
   private pads = [false, false]
   private sustained = 0
@@ -112,6 +186,14 @@ export class Journey {
     this.chapter = chapters[index]
     this.destination = destinationFor(this.chapter.id, destination)
     if (isGlimmer(this.destination)) this.variant = new Glimmer(pads)
+    if (this.chapter.id === 'salvage') this.salvage = new Salvage()
+    if (this.chapter.id === 'firewatch') this.fire = new Firewatch()
+    if (this.chapter.id === 'steam') this.steam = new Steam()
+    if (this.chapter.id === 'airplay') this.airplay = new Airplay()
+    if (this.chapter.id === 'smoke') this.smoke = new SmokeRescue()
+    if (this.chapter.id === 'bridge') this.bridge = new Bridge()
+    if (this.chapter.id === 'crossing') this.crossing=new Crossing()
+    if (this.chapter.id === 'river') this.river=new River()
   }
 
   get glimmer() { return this.variant?.progress }
@@ -122,6 +204,14 @@ export class Journey {
   }
 
   landmarks(frame: WorldFrame): Landmark[] {
+    if(this.river) return this.river.landmarks()
+    if(this.crossing) return this.crossing.landmarks()
+    if (this.bridge) return this.bridge.landmarks(frame)
+    if (this.smoke) return this.smoke.landmarks()
+    if (this.airplay) return this.airplay.landmarks()
+    if (this.steam) return this.steam.landmarks(frame)
+    if (this.fire) return this.fire.landmarks(frame)
+    if (this.salvage) return this.salvage.landmarks(frame)
     const id = this.chapter.id
     if (lantern(id)) {
       return frame.bodies.filter(b => b.role === 'fixed' || b.role === 'moving').map(prop => ({
@@ -143,8 +233,21 @@ export class Journey {
   }
 
   read(frame: WorldFrame): ChallengeProgress {
+    if(this.river) return this.river.read(frame)
+    if(this.crossing) return this.crossing.read()
+    if (this.bridge) return this.bridge.read(frame)
+    if (this.smoke) return this.smoke.read(frame)
+    if (this.airplay) return this.airplay.read(frame)
+    if (this.steam) return this.steam.read(frame)
+    if (this.fire) return this.fire.read(frame)
     let label = '不限时', value = 0
     const marks = this.landmarks(frame)
+    if (this.salvage) {
+      const salvage = this.salvage.progress
+      const { seconds, count, kg, score, finished } = salvage
+      label = seconds + ' s · ' + count + '/4 · ' + kg.toFixed(1) + ' kg · ' + score + ' 分'
+      return { label, value: count / freight.length, finished, marks, salvage }
+    }
     const glimmer = this.glimmer
     if (glimmer) {
       const [left, right] = glimmer.sides
@@ -184,6 +287,46 @@ export class Journey {
   get complete() { return this.done }
 
   observe(frame: WorldFrame, actor: Vec3, casts: readonly CastReading[], spent = 0) {
+    if(this.river) {
+      const message=this.river.observe(frame,spent)
+      this.done=this.river.finished
+      return message
+    }
+    if(this.crossing) {
+      const message=this.crossing.observe(frame,actor)
+      this.done=this.crossing.finished
+      return message
+    }
+    if (this.bridge) {
+      const message = this.bridge.observe(frame, spent)
+      this.done = this.bridge.finished
+      return message
+    }
+    if (this.smoke) {
+      const message = this.smoke.observe(frame, spent)
+      this.done = this.smoke.finished
+      return message
+    }
+    if (this.airplay) {
+      const message = this.airplay.observe(frame, spent)
+      this.done = !!this.airplay.progress.outcome
+      return message
+    }
+    if (this.steam) {
+      const message = this.steam.observe(frame, spent)
+      this.done = !!this.steam.progress.outcome
+      return message
+    }
+    if (this.fire) {
+      const message = this.fire.observe(frame, spent)
+      this.done = !!this.fire.progress.outcome
+      return message
+    }
+    if (this.salvage) {
+      const message = this.salvage.observe(frame, spent)
+      this.done = this.salvage.progress.finished
+      return message
+    }
     if (this.variant) {
       const { sides, finished } = this.variant.observe(frame, casts, spent)
       this.pads = sides.map(s => s.reason === 'ready')

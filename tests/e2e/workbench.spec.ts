@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page } from './fixture'
 import { readFile } from 'node:fs/promises'
 import AxeBuilder from '@axe-core/playwright'
 
@@ -13,8 +13,9 @@ test.beforeEach(async ({ page }) => {
       issues.push('External request: ' + new URL(request.url()).origin)
     }
   })
-  await page.goto('/')
+  await page.goto('/#workshop')
   await expect(page.getByTestId('phase')).toHaveText('预演', { timeout: 30000 })
+  await page.getByRole('button', {name: '编写法术', exact: true}).click()
   await expect(page.locator('.monaco-editor .view-lines').first()).toBeVisible({ timeout: 25000 })
 })
 test.afterEach(async ({ page }) => {

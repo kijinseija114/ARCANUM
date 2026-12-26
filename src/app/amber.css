@@ -1,0 +1,31 @@
+.film-plots { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); gap: 16px; margin: 5px 0; align-items: center; }
+.film-plots svg { margin: 2px auto; }
+.film-history dl { display: grid; grid-template-columns: 1fr auto; gap: 1px 4px; margin: 0; font-size: 12px; }
+.film-history dd { margin: 0; color: var(--ink); font: 13px/1.5 var(--mono); text-align: right; }
+.oil-film .vent-control { margin-top: 3px; }
+.oil-film .flight-profile { margin-top: 8px; }
+@media (max-width:540px) {
+  .film-plots { grid-template-columns: minmax(0,1fr); gap: 12px; }
+}
+.amber .lab-hint { margin-top: 0; }
+.amber .flight-inputs { margin-top: 8px; }
+.amber .flight-profile { min-height: 355px; }
+.amber .flight-caption { gap: 3px 9px; font-size: 12px; }
+.amber .flight-profile > [role=status]:only-child { padding: 130px 4%; text-align: center; }
+.amber .flight-profile input { width: 100%; display: block; margin: 4px 0 0; min-height: 22px; accent-color: var(--gold); }
+.amber .burn-plots { grid-template-columns: minmax(0, 168px) minmax(0, 1fr); margin: 5px 0; }
+.amber-section div { display: flex; gap: 5px; align-items: center; font-size: 12px; }
+.amber-section i { flex: 1; height: 6px; border-radius: 3px; background: linear-gradient(90deg,hsl(218 60% 14%),hsl(170 60% 64%)); }
+.amber .cascade-events button { padding: 4px 3px; }
+.amber .cascade-events button[aria-current=step] { color: var(--gold); }
+.amber-result { border-top: 1px solid var(--line); padding-top: 6px; margin-top: 4px; }
+.amber-result strong { color: #ffc888; font-weight: 500; }
+.amber-result[data-ok=true] strong { color: var(--mint); }
+.amber-result small { font-size: 12px; }
+.amber summary { color: var(--blue); cursor: pointer; }
+.amber pre { padding: 12px; background: #091220; color: var(--ink); font: 12px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 540px) {
+  .amber .burn-plots { grid-template-columns: minmax(0, 1fr); row-gap: 6px; }
+  .amber-section { width: 136px; justify-self: center; }
+  .amber .cascade-events button { font-size: 12px; padding-inline: 0; }
+}

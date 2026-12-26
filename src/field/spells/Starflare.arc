@@ -1,14 +1,18 @@
-// 主星不受重力影响。调高初速，就能更快抵达远处的准心。
+// 八克主弹。8.1 J 决定出手速度，64 MP 决定热量，两者分开。
 spell Starflare() {
     mana_limit(1024);
     var start = cast_origin();
     if ground_cast() { start += vec3(0, 0.12, 0); }
     let end = cast_aim();
-    let forward = normalize(end - start);
+    // 只在出手前估一次提前量，之后完全由空气和重力改变轨迹。
+    let t = min(0.65, distance(start, end) / 30.0);
+    let forward = normalize(end - start + vec3(0, 4.9 * t * t, 0)
+                            - wind_velocity() * (0.32 * t));
     let blue = color(0.34, 0.81, 1);
-    let star = summon(Light, start);
+    let star = summon(Plasma, start);
     set_color(star, blue);
-    set_velocity(star, forward * 18.5);
+    charge(star, 64);
+    launch(star, forward, 8.1);
     emit_light(start, blue, 6);
     star.on_collision(|hit| {
         emit_particles(hit.point, blue, 28);
@@ -16,28 +20,16 @@ spell Starflare() {
         unsubscribe(hit.entity);
     });
 
-    // 四颗伴星沿抛物线绕开主星，再从两侧收束。
+    // 四发低能散弹，各自碰撞、冷却和消散。散角越大，近处越容易误伤。
     var right = normalize(cross(forward, vec3(0, 1, 0)));
     if length(right) < 0.1 { right = vec3(1, 0, 0); }
-    let stride = clamp(to_int(distance(start, end) * 0.33) + 1, 2, 7);
-    parallel for i in 0..4 {
-        var wing = right * 0.68 + vec3(0, 0.95, 0);
-        if i > 1 { wing = right * 1.25 + vec3(0, 0.27, 0); }
+    for i in 0..4 {
+        var wing = right * 0.048 + vec3(0, 0.041, 0);
+        if i > 1 { wing = right * 0.086 + vec3(0, 0.012, 0); }
         if i % 2 == 1 { wing = vec3(-wing.x, wing.y, -wing.z); }
-        let wisp = summon(Shard, start);
+        let wisp = summon(Plasma, start);
         set_color(wisp, color(0.58, 0.94, 1));
-        for step in 1..13 {
-            let u = step / 12.0;
-            let point = start + (end - start) * u + wing * (4 * u * (1 - u));
-            set_velocity(wisp, (point - wisp.position) * (60.0 / stride));
-            wait_ticks(stride);
-        }
-        emit_particles(wisp.position, blue, 6);
-        destroy(wisp);
+        charge(wisp, 12);
+        launch(wisp, forward + wing, 5.0);
     }
-    // 先停掉仍未触发的订阅，给最后一步接触产生的回调留出时间。
-    wait_ticks(110 - 12 * stride);
-    unsubscribe(star);
-    wait_ticks(5);
-    destroy(star);
 }

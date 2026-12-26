@@ -1,8 +1,9 @@
-import { vec3, type SceneBody, type Vec3 } from '../contracts'
+import { vec3, type PanelFrame, type SceneBody, type Vec3 } from '../contracts'
 import { CHARACTER_HEIGHT, CHARACTER_RADIUS as RADIUS } from '../world/field'
 import { cameraBoundary, obstacles, type Obstacle, type Overhang } from './village/map'
-import { regionEdge } from './atlas/routes'
+import { regionEdge, type RegionId } from './atlas/routes'
 import { flat, type Height } from './regions/height'
+import type { Room } from './regions/doors'
 
 export const STEP = 1 / 60
 export const EDGE = regionEdge('village')
@@ -10,15 +11,27 @@ export const REACH = 18
 export const WALK_SPEED = 4.25
 export const RUN_SPEED = 7.2
 export function terrain(boxes: readonly Obstacle[], height: Height = flat, overhangs: readonly Overhang[] = [],
-  edge: number = EDGE, indoors = false) {
+  edge: number = EDGE, indoors = false, room?: Room, district?:RegionId) {
   const walls = boxes.map(o => ({
     ...o, height: o.height + height(o.x, o.z),
     c: Math.cos(o.yaw ?? 0), s: Math.sin(o.yaw ?? 0),
   }))
-  return { walls, camera: [...walls, ...overhangs, ...cameraBoundary(edge)], height, edge, indoors }
+  return { walls, overhangs, camera: [...walls, ...overhangs, ...cameraBoundary(edge)], height, edge, indoors, room, district }
 }
-export type Terrain = ReturnType<typeof terrain>
+export type Terrain = ReturnType<typeof terrain> & { traction?: (x:number,z:number)=>number|undefined }
 export const villageTerrain = terrain(obstacles)
+export function panelTerrain(area: Terrain, panels: readonly PanelFrame[]): Terrain {
+  const walls = [...area.walls], camera = [...area.camera]
+  for (const panel of panels) {
+    if (panel.open || panel.broken || panel.hidden) continue
+    const { half, center, yaw } = panel
+    const w = { x: center.x, z: center.z, base: center.y - half.y, height: center.y + half.y,
+      halfX: half.x, halfZ: half.z, yaw, c: Math.cos(yaw), s: Math.sin(yaw) }
+    if (w.base < CHARACTER_HEIGHT) walls.push(w)
+    camera.push(w)
+  }
+  return { ...area, walls, camera }
+}
 export const clamp = (x: number, min: number, max: number) => Math.max(min, Math.min(max, x))
 export const horizontal = (a: Pick<Vec3, 'x' | 'z'>, b: Pick<Vec3, 'x' | 'z'>) => Math.hypot(a.x - b.x, a.z - b.z)
 export const facing = (dx: number, dz: number) => Math.atan2(-dx, -dz)
@@ -27,11 +40,22 @@ export const angleDiff = (a: number, b: number) => Math.atan2(Math.sin(b - a), M
 export interface WalkInput { right: number; forward: number; run: boolean }
 export const still: WalkInput = { right: 0, forward: 0, run: false }
 export interface Traveller {
+  landingSpeed?: number
   position: Vec3
   yaw: number
   moveX: number
   moveZ: number
   speed: number
+  drift?: { x: number; y: number; z: number; gaitX: number; gaitZ: number }
+}
+
+// The external velocity is separate from walking. Releasing a movement key
+// must not erase momentum, and several impulses in a tick add as vectors.
+export function pushTraveller(actor: Traveller, impulse: Vec3, massKg: number) {
+  const drift = actor.drift ??= { x: 0, y: 0, z: 0, gaitX: actor.moveX, gaitZ: actor.moveZ }
+  drift.x += impulse.x / massKg
+  drift.y += impulse.y / massKg
+  drift.z += impulse.z / massKg
 }
 
 export function spawnTraveller(x = 0, z = 6): Traveller {
@@ -82,57 +106,142 @@ export function siteError(player: Vec3, site: Vec3, reach = REACH, area = villag
   if (sight(vec3(player.x, player.y + 1.45, player.z), site, .09, area.walls) < 1) return '建筑遮住了落点，请换个角度。'
 }
 
-// At top speed a fixed step travels less than the capsule radius. Projecting
-// the overlap along its local normal lets the mage slide along rotated walls.
+const GRAVITY = 9.81
+const BRAKING = .32 * GRAVITY
+
 export function walk(actor: Traveller, input: WalkInput, cameraYaw: number, lookAt: Vec3 | undefined,
-  bodies: readonly SceneBody[], speed = input.run ? RUN_SPEED : WALK_SPEED, area = villageTerrain) {
+  bodies: readonly SceneBody[], speed = input.run ? RUN_SPEED : WALK_SPEED, area:Terrain = villageTerrain) {
   const c = Math.cos(cameraYaw), s = Math.sin(cameraYaw)
   const strength = speed / Math.max(1, Math.hypot(input.right, input.forward))
   const targetX = (c * input.right - s * input.forward) * strength
   const targetZ = (-s * input.right - c * input.forward) * strength
-  const blend = input.right || input.forward ? .29 : .42
-  const vx = actor.moveX + (targetX - actor.moveX) * blend
-  const vz = actor.moveZ + (targetZ - actor.moveZ) * blend
   const p = actor.position
-  let x = p.x + vx * STEP, z = p.z + vz * STEP
-  let impact = 0
-  for (let pass = 0; pass < 3; pass++) {
-    let corrected = false
-    for (const w of area.walls) {
-      const dx = x - w.x, dz = z - w.z
-      const u = w.c * dx - w.s * dz, v = w.s * dx + w.c * dz
-      if (Math.abs(u) >= w.halfX + RADIUS || Math.abs(v) >= w.halfZ + RADIUS) continue
-      const du = u - clamp(u, -w.halfX, w.halfX), dv = v - clamp(v, -w.halfZ, w.halfZ)
-      const d = Math.hypot(du, dv)
-      if (d >= RADIUS || d < 1e-7) continue
-      // Only the velocity into a solid surface counts, not tangential sliding.
-      impact = Math.max(impact, -(vx * (w.c * du + w.s * dv) + vz * (-w.s * du + w.c * dv)) / d)
-      const push = RADIUS / d - 1
-      x += (w.c * du + w.s * dv) * push
-      z += (-w.s * du + w.c * dv) * push
-      corrected = true
-    }
-    for (const b of bodies) {
-      if (b.role === 'summoned' || b.position.y > p.y + CHARACTER_HEIGHT + b.size || b.position.y < p.y - b.size) continue
-      const dx = x - b.position.x, dz = z - b.position.z
-      const d = Math.hypot(dx, dz)
-      const r = RADIUS + b.size
-      if (d >= r) continue
-      if (d < 1e-6) { z += r; corrected = true; continue }
-      x += dx * (r / d - 1)
-      z += dz * (r / d - 1)
-      // A crystal centred precisely on the north road has no tangential
-      // normal for straight keyboard movement. Start a gentle sidestep.
-      if (b.shape === 'Crystal' && Math.abs(dx) < .24 && Math.abs(targetX) < .01 && targetZ * dz < 0) {
-        x += (Math.sign(dx) || 1) * Math.abs(targetZ) * STEP * .45
-      }
-      corrected = true
-    }
-    if (!corrected) break
+  actor.landingSpeed=undefined
+  const drift = actor.drift
+  const airborne = drift && (drift.y > 0 || p.y > area.height(p.x, p.z))
+  let blend = airborne ? 0 : input.right || input.forward ? .29 : .42
+  const gaitX = drift?.gaitX ?? actor.moveX, gaitZ = drift?.gaitZ ?? actor.moveZ
+  if (drift) {
+    // Bound the work of a simultaneous barrage and keep the capsule in-world.
+    const scale = 48 / Math.max(48, Math.hypot(drift.x, drift.y, drift.z))
+    drift.x *= scale
+    drift.y *= scale
+    drift.z *= scale
   }
-  x = clamp(x, -area.edge, area.edge)
-  z = clamp(z, -area.edge, area.edge)
-  actor.position = vec3(x, area.height(x, z), z)
+  // Limited grip is shared by steering, stopping and the recoil already
+  // in flight. A key release can no longer erase the slide on an ice sheet.
+  let braking=BRAKING*STEP
+  const grip=!airborne?area.traction?.(p.x,p.z):undefined
+  if(grip!==undefined) {
+    const demand=blend*Math.hypot(targetX-gaitX,targetZ-gaitZ)
+    const coast=drift?Math.min(braking,Math.hypot(drift.x,drift.z)):0
+    const scale=Math.min(1,grip*GRAVITY*STEP/Math.max(1e-8,demand+coast))
+    blend*=scale
+    braking=coast*scale
+  }
+  let vx = gaitX + (targetX - gaitX) * blend + (drift?.x ?? 0)
+  let vz = gaitZ + (targetZ - gaitZ) * blend + (drift?.z ?? 0)
+  let x = p.x, z = p.z
+  let impact = 0
+  // Remove only inward momentum. A recoil into a wall must not build up
+  // hidden speed that reappears when the traveller walks around the corner.
+  function block(nx: number, nz: number) {
+    if (!drift) return
+    const closing = Math.min(0, vx * nx + vz * nz)
+    if (!closing) return
+    vx -= nx * closing
+    vz -= nz * closing
+    const inward = clamp(drift.x * nx + drift.z * nz, closing, 0)
+    drift.x -= nx * inward
+    drift.z -= nz * inward
+  }
+  // Sweep at most half a radius per substep, including faster external pushes.
+  const steps = Math.max(1, Math.ceil(Math.hypot(vx, vz) * STEP / (.5 * RADIUS)))
+  for (let step = 0; step < steps; step++) {
+    x += vx * STEP / steps
+    z += vz * STEP / steps
+    slide()
+  }
+
+  function slide() {
+    for (let pass = 0; pass < 3; pass++) {
+      let corrected = false
+      for (const w of area.walls) {
+        const dx = x - w.x, dz = z - w.z
+        const u = w.c * dx - w.s * dz, v = w.s * dx + w.c * dz
+        if (Math.abs(u) >= w.halfX + RADIUS || Math.abs(v) >= w.halfZ + RADIUS) continue
+        const du = u - clamp(u, -w.halfX, w.halfX), dv = v - clamp(v, -w.halfZ, w.halfZ)
+        const d = Math.hypot(du, dv)
+        if (d >= RADIUS || d < 1e-7) continue
+        // Only the velocity into a solid surface counts, not tangential sliding.
+        const nx = (w.c * du + w.s * dv) / d, nz = (-w.s * du + w.c * dv) / d
+        impact = Math.max(impact, -(vx * nx + vz * nz))
+        block(nx, nz)
+        const push = RADIUS / d - 1
+        x += (w.c * du + w.s * dv) * push
+        z += (-w.s * du + w.c * dv) * push
+        corrected = true
+      }
+      for (const b of bodies) {
+        if (b.role === 'summoned' || b.position.y > p.y + CHARACTER_HEIGHT + b.size || b.position.y < p.y - b.size) continue
+        const dx = x - b.position.x, dz = z - b.position.z
+        const d = Math.hypot(dx, dz)
+        const r = RADIUS + b.size
+        if (d >= r) continue
+        if (d < 1e-6) { z += r; corrected = true; continue }
+        block(dx / d, dz / d)
+        x += dx * (r / d - 1)
+        z += dz * (r / d - 1)
+        // A crystal centred precisely on the north road has no tangential
+        // normal for straight keyboard movement. Start a gentle sidestep.
+        if (b.shape === 'Crystal' && Math.abs(dx) < .24 && Math.abs(targetX) < .01 && targetZ * dz < 0) {
+          x += (Math.sign(dx) || 1) * Math.abs(targetZ) * STEP * .45 / steps
+        }
+        corrected = true
+      }
+      if (!corrected) break
+    }
+    if (Math.abs(x) > area.edge) block(-Math.sign(x), 0)
+    if (Math.abs(z) > area.edge) block(0, -Math.sign(z))
+    x = clamp(x, -area.edge, area.edge)
+    z = clamp(z, -area.edge, area.edge)
+  }
+
+  const floor = area.height(x, z)
+  let y = floor
+  if (drift) {
+    drift.gaitX = vx - drift.x
+    drift.gaitZ = vz - drift.z
+    if (airborne) {
+      y = p.y + (drift.y - .5 * GRAVITY * STEP) * STEP
+      drift.y -= GRAVITY * STEP
+      let ceiling = 64 - CHARACTER_HEIGHT
+      for (const roof of area.overhangs) {
+        const dx = x - roof.x, dz = z - roof.z
+        const cos = Math.cos(roof.yaw ?? 0), sin = Math.sin(roof.yaw ?? 0)
+        if (Math.abs(dx * cos - dz * sin) < roof.halfX + RADIUS &&
+            Math.abs(dx * sin + dz * cos) < roof.halfZ + RADIUS) {
+          ceiling = Math.min(ceiling, roof.base - CHARACTER_HEIGHT)
+        }
+      }
+      if (y >= ceiling) { y = ceiling; drift.y = Math.min(0, drift.y) }
+    }
+    if (y <= floor) {
+      if (airborne && drift.y<0) actor.landingSpeed=-drift.y
+      y = floor
+      drift.y = 0
+      // Keep the final zero-drift tick so the measured displacement does
+      // not feed back into the locomotion controller as voluntary movement.
+      const speed = Math.hypot(drift.x, drift.z)
+      if (!speed) actor.drift = undefined
+      else {
+        const scale = Math.max(0, 1 - braking / speed)
+        drift.x *= scale
+        drift.z *= scale
+      }
+    }
+  }
+  actor.position = vec3(x, y, z)
   actor.moveX = (actor.position.x - p.x) / STEP
   actor.moveZ = (actor.position.z - p.z) / STEP
   actor.speed = Math.hypot(actor.moveX, actor.moveZ)

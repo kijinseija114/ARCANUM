@@ -8,6 +8,7 @@ const forms = new Map<string, string[]>([
   ['mana_limit', ['amount']], ['wait_ticks', ['ticks']], ['unsubscribe', ['entity']],
   ['on_collision', ['entity', 'callback']], ['release', ['effect', 'event']],
   ['len', ['array']], ['push', ['array', 'value']],
+  ['launch', ['entity', 'direction', 'joules']],
 ])
 export const reservedCalls = new Set([...forms.keys(), ...BUILTINS.map(s => s.name)])
 
@@ -65,6 +66,24 @@ export function call(ctx: Expressions, expr: Call): Operand {
         return ctx.closure('event', callback.param, 'CollisionEvent', callback.body, target, span)
       }
       case 'release': return release(ctx, inputs[0], inputs[1], span)
+      case 'launch': {
+        const values: Operand[] = []
+        const types = ['Entity', 'Vec3', 'Float'] as const
+        args.forEach((arg, i) => { values[dest[i]] = ctx.value(arg.value, types[dest[i]]) })
+        const [body, direction, energy] = values
+        // p_goal = unit(direction) * sqrt(2 m K). The graph contains
+        // ordinary, inspectable operations, including the correction for
+        // existing momentum. The host bills only the actual bounded change.
+        const m = frame.emit('HOST', 'Float', span, [body], { name: 'mass_of' })
+        const p = frame.emit('HOST', 'Vec3', span, [body], { name: 'momentum_of' })
+        const twice = frame.emit('ADD', 'Float', span, [energy, energy])
+        const square = frame.emit('MUL', 'Float', span, [m, twice])
+        const magnitude = frame.emit('BUILTIN', 'Float', span, [square], { name: 'sqrt' })
+        const unit = frame.emit('BUILTIN', 'Vec3', span, [direction], { name: 'normalize' })
+        const goal = frame.emit('MUL', 'Vec3', span, [unit, magnitude])
+        const impulse = frame.emit('SUB', 'Vec3', span, [goal, p])
+        return frame.emit('HOST', 'Void', span, [body, impulse], { name: 'apply_impulse' })
+      }
       case 'push':
       case 'len': {
         const values: Operand[] = []

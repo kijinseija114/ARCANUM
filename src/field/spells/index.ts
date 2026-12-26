@@ -7,7 +7,7 @@ import celestialOrrery from './CelestialOrrery.arc?raw'
 export const fieldSpells = [
   {
     name: 'Starflare', title: '星芒', source: starflare, tint: '#56ceff', mana: 1024, radius: 1.6,
-    summary: '一星直抵准心，四道弧光随后合拢。',
+    summary: '一发热弹和四发散弹。迎风会减速，近距离爆发会波及自己。',
   },
   {
     name: 'JadeWard', title: '翡翠环', source: jadeWard, tint: '#3defba', mana: 7168, radius: 2.6,

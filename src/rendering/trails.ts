@@ -87,7 +87,7 @@ export function createTrails(scene: T.Scene, common: Uniforms) {
   function sync(bodies: readonly SceneBody[], tick: number) {
     let n = 0
     for (const b of bodies) {
-      if (b.shape !== 'Light' && b.shape !== 'Shard' && b.role !== 'summoned') continue
+      if (b.flowing || b.fragment || (b.shape !== 'Light' && b.shape !== 'Shard' && b.role !== 'summoned')) continue
       if (n++ >= MAX_TRAILS) break
       const id = b.handle.id
       let p = tracks.get(id)
@@ -103,14 +103,19 @@ export function createTrails(scene: T.Scene, common: Uniforms) {
       const p = tracks.get(b.handle.id)
       if (!p || p.count < 2) continue
       const points = p.xyz
+      // The short wake follows the most recent 8 physical intervals. Only
+      // its luminous width changes with heat. The collider keeps its size.
+      const plasma = b.shape === 'Plasma'
+      const count = plasma ? Math.min(9, p.count) : p.count
+      const radius = plasma ? b.size + .006 * Math.sqrt(b.thermalJ ?? 0) : b.size * 1.81
       let distance = 0
-      for (let i = 0; i < p.count; i++) {
-        const l = p.index(Math.max(0, i - 1)), m = p.index(i), r = p.index(Math.min(p.count - 1, i + 1))
+      for (let i = 0; i < count; i++) {
+        const l = p.index(Math.max(0, i - 1)), m = p.index(i), r = p.index(Math.min(count - 1, i + 1))
         const x = points[m], y = points[m + 1], z = points[m + 2]
         const dx = points[r] - points[l], dy = points[r + 1] - points[l + 1], dz = points[r + 2] - points[l + 2]
         distance += Math.hypot(x - points[l], y - points[l + 1], z - points[l + 2])
-        const t = i / (p.count - 1)
-        const width = Math.min(.315, b.size * 1.81) * (1 - .57 * t)
+        const t = i / (count - 1)
+        const width = Math.min(.315, radius) * (1 - .57 * t)
         for (let j = 0; j < 2; j++) {
           pos.setXYZ(v, x, y, z)
           tangent.setXYZ(v, dx, dy, dz)

@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 
 const url = process.env.ARCANUM_TEST_URL
+const offline = process.env.ARCANUM_OFFLINE === '1'
 const baseURL = url ?? 'http://127.0.0.1:43176'
 const installedChrome = process.platform === 'win32' &&
   [process.env.ProgramFiles, process.env.LOCALAPPDATA].some(dir =>
@@ -27,9 +28,11 @@ export default defineConfig({
     locale: 'zh-CN',
     trace: { mode: 'retain-on-failure', screenshots: false, snapshots: true },
     screenshot: 'only-on-failure',
-    launchOptions: { args: ['--enable-unsafe-swiftshader'] },
+    launchOptions: { args: ['--enable-unsafe-swiftshader', ...(offline ? [
+      '--disable-extensions', '--host-resolver-rules=MAP * ~NOTFOUND', '--proxy-server=http://127.0.0.1:0',
+    ] : [])] },
   },
-  webServer: url ? undefined : {
+  webServer: url || offline ? undefined : {
     command: 'npm run preview -- --host 127.0.0.1 --port 43176 --strictPort',
     url: baseURL,
     timeout: 60000,

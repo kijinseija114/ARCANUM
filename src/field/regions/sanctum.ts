@@ -1,6 +1,7 @@
 import { tint, type Ink, type Masonry, type Point } from '../village/geometry'
 import { dice, tau } from '../village/paint'
 import { arch, blossoms, halo, pennant, plot, star, turn, type Plot } from './sacredKit'
+import { fonts } from './shore'
 import type { RegionModel } from './types'
 
 const marble = 0xfff9ea, snow = 0xfffefa, shade = 0xb2bdcf, rim = 0x899bb6, recess = 0x475375
@@ -17,10 +18,15 @@ const galleries = [
   plot(11.78, 15.47, 4.63, 2.37, 8.69, -2.62), plot(-12.81, 8.95, 4.04, 2.19, 7.71, 2.15),
   plot(-5.88, 18.88, 4.9, 2.02, 7.84, 3.04), plot(15.79, -17.45, 4.44, 2.18, 7.74, -.34),
 ]
-const basins = [
-  plot(-6.82, -4.93, 1.39, 1.39, 3.16), plot(6.82, -4.93, 1.39, 1.39, 3.16),
-  plot(5.61, 12.54, 1.39, 1.39, 3.16, -2.87), plot(-14.52, -19.59, 1.39, 1.39, 3.16, 1.04),
-]
+const basins=fonts.map(({x,z,yaw})=>plot(x,z,1.39,1.39,3.16,yaw))
+const bowls=basins.flatMap(p=>[
+  {...p,height:.282},
+  plot(p.x,p.z,.34,.34,p.height),
+  ...Array.from({length:16},(_,i)=>{
+    const a=i*tau/16
+    return plot(p.x+1.31*Math.sin(a),p.z+1.31*Math.cos(a),.261,.077,.49,a)
+  }),
+])
 const cypresses = [
   [-4.46, -10.5, 4.57], [4.46, -10.5, 4.57], [-8.45, -12.82, 5.18], [8.45, -12.82, 5.18],
   [-9.92, 4.96, 5.1], [10.42, 3.53, 5.47], [-5.79, 4.41, 4.13], [6, 5.6, 4.26],
@@ -259,24 +265,19 @@ function fountain(m: Masonry, p: Plot) {
   const n = m.low ? 16 : 24
   turn(m, 0, 0, n, 0, 1.39, [
     [.13, 1.39, shade], [.23, 1.3, marble], [.43, 1.37, shade, snow], [.49, 1.38, gold],
-    [.49, 1.23, marble], [.36, 1.22, rim], [.36, .35, 0x81e9ed, turquoise],
+    [.49, 1.23, marble], [.282, 1.22, rim], [.282, .35, 0x426183, turquoise],
     [.45, .42, shade], [.58, .42, marble], [.93, .22, shade, snow], [1.12, .28, gold],
     [1.3, .75, rim, marble], [1.42, .77, gold], [1.42, .73, snow], [1.39, .17, jade, 0x57b9d8],
     [1.68, .117, shade, marble], [1.78, .22, gold], [1.82, 0, light],
   ])
-  // Falling water narrows and accelerates away from the basin.
-  for (let i = 0; i < 10; i++) {
-    const a = i * tau / 10, b = a + .11
-    const at = (t: number, angle: number): Point => {
-      const d = .58 + t * .54
-      return [Math.sin(angle) * d, 1.41 + .78 * t - 1.83 * t * t, Math.cos(angle) * d]
-    }
-    for (let j = 0; j < 7; j++) {
-      const t = j / 7, v = (j + 1) / 7
-      m.quad(at(v, a), at(v, b), at(t, b), at(t, a), j % 2 ? 0x76ddee : 0x91ebff, undefined, 0xf3feff)
-    }
-    const [x, y, z] = at(1, a)
-    turn(m, x, z, 6, y + .01, .137, [[y + .026, 0, jade, 0xeaffff]], false)
+  // Slender gilded ribs leave the annular pool open to view. There is
+  // no painted sheet of water left above a frozen or evaporated basin.
+  for(let i=0;i<7;i++) {
+    const a=tau*i/7
+    const point=(t:number):Point=>[(.59+t*.48)*Math.sin(a),1.395+.83*t-1.91*t*t,(.59+t*.48)*Math.cos(a)]
+    for(let j=0;j<9;j++) m.beam(point(j/9),point((j+1)/9),.012,.012,bronze,5,gold)
+    const [x,y,z]=point(.89)
+    m.beam([x,y-.06,z],[x,y+.032,z],.017,.056,turquoise,6,jade)
   }
   wings(m, 1.75, 0, .68)
   halo(m, 0, 2.41, .07, .334, .061, bronze, 20)
@@ -339,7 +340,7 @@ function city(m: Masonry) {
 }
 
 export const sanctum: RegionModel = {
-  obstacles: [nave, ...bells, ...galleries, ...basins, ...cypresses, ...standards],
+  obstacles: [nave, ...bells, ...galleries, ...bowls, ...cypresses, ...standards],
   build(m) {
     cathedral(m)
     bells.forEach(p => belfry(m, p))

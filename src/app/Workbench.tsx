@@ -1,28 +1,30 @@
 import type { CSSProperties, ReactNode } from 'react'
 import {
-  BookOpen, Box, Braces, Check, ChevronDown, CircleHelp, CodeXml, Crosshair, FileUp, Focus, Hammer,
+  ArrowLeft, BookOpen, Box, Braces, Check, ChevronDown, CircleHelp, CodeXml, Crosshair, FileUp, Focus, Hammer,
   Hexagon, Map, Maximize, Minimize, Mouse, Orbit, PanelLeftOpen, PanelRightOpen, Pause,
-  Play, RotateCcw, Save, Scan, Square, StepForward, Terminal, Trophy,
+  Play, RotateCcw, Save, Scan, SlidersHorizontal, Square, StepForward, Terminal, Trophy,
 } from 'lucide-react'
 import type { Session, Experiment } from './experiment'
 import { bodyLabel, phaseTitle } from './experiment'
 import { digits, IconButton, Sigil } from './ui'
 import type { EntityHandle } from '../contracts'
 
-export type DialogName = 'library' | 'save' | 'guide' | 'files' | 'trials'
+export type DialogName = 'library' | 'save' | 'guide' | 'files' | 'trials' | 'physics' | 'readings'
 export type View = 'stage' | 'source' | 'runes' | 'debug'
 
-export function Toolbar({ session, compile, cast, step, togglePause, reset, stop, open, busy, village }: {
+export function Toolbar({ session, compile, cast, step, togglePause, reset, stop, open, busy, village, play }: {
   session?: Session; busy: boolean
   compile(): void; cast(): void; step(): void; togglePause(): void; stop(): void; reset(): void
-  open(name: DialogName): void; village(): void
+  open(name: DialogName): void; village(): void; play(): void
 }) {
   const enabled = !!session && !busy
   const running = session?.phase === 'running'
   const active = session?.runtime.status === 'running'
   return <header className="toolbar">
     <div className="toolbar-left">
-      <div className="brand"><Sigil/><h1>ARCANUM</h1></div>
+      <button className="play-return" aria-label="返回试验场" title="返回试验场，保留当前草稿和场景" onClick={play}>
+        <ArrowLeft size={17}/><Sigil size={27}/><span>返回试验场</span>
+      </button>
       <span className="v-rule"/>
       <button type="button" className="nav-action" disabled={!enabled} onClick={() => open('library')} aria-label="法术库" title="法术库">
         <BookOpen size={17}/><span>法术库</span><ChevronDown className="dropdown" size={13}/>
@@ -57,13 +59,13 @@ export function Toolbar({ session, compile, cast, step, togglePause, reset, stop
   </header>
 }
 
-export function StageOverlay({ session, experiment, fullscreen, toggleFull, openTrials, select, showCode, showRunes, toggleCode, toggleRunes }: {
+export function StageOverlay({ session, experiment, fullscreen, toggleFull, openTrials, openPhysics, select, showCode, showRunes, toggleCode, toggleRunes }: {
+  openPhysics(): void
   session: Session; experiment: Experiment; fullscreen: boolean
   toggleFull(): void; openTrials(): void; select(handle: EntityHandle): void
   showCode: boolean; showRunes: boolean; toggleCode(): void; toggleRunes(): void
 }) {
-  const { selected: body, challenge, progress, phase, target, frame } = session
-  const selectedTarget = target === body.handle.id
+  const { selected: body, challenge, phase } = session
   const name = challenge?.name ?? '星穹试验场'
   return <>
     <div className="stage-head">
@@ -74,6 +76,9 @@ export function StageOverlay({ session, experiment, fullscreen, toggleFull, open
         </span>
       </div>
       <div className="stage-controls">
+        <button className="physics-open" onClick={openPhysics} title="物理装配" aria-label="物理装配">
+          <SlidersHorizontal size={15}/><span>物理装配</span>
+        </button>
         {!showCode && !fullscreen && <IconButton icon={PanelLeftOpen} label="显示源码" onClick={toggleCode} className="desktop-only"/>}
         {!showRunes && !fullscreen && <IconButton icon={PanelRightOpen} label="显示符文面板" onClick={toggleRunes} className="desktop-only"/>}
         <IconButton icon={Scan} label="复位相机" size={16} onClick={() => experiment.resetCamera()}/>
@@ -81,31 +86,44 @@ export function StageOverlay({ session, experiment, fullscreen, toggleFull, open
         {!challenge && <div className="camera-help"><Mouse size={14}/>拖动旋转 · 右键平移 · 滚轮缩放</div>}
       </div>
     </div>
-    {challenge && progress && <button className={'trial-progress' + (progress.complete ? ' done' : '')} onClick={openTrials}>
-      <span>{progress.complete ? <Check size={16}/> : <Trophy size={14}/>}
-        {progress.complete ? '试炼完成' : progress.label}<ChevronDown size={12}/></span>
-      <span>{challenge.detail}</span>
-      <i style={{ '--progress': progress.value * 100 + '%' } as CSSProperties}/>
-    </button>}
+    <TrialProgress session={session} openTrials={openTrials}/>
     <div className="stage-foot">
-      <div className="selection">
-        <label className="select-body" title={selectedTarget ? '施法目标，可点击场景中的测试物切换' : '查看实体，施法目标为 #' + target}>
-          {selectedTarget ? <Crosshair size={16}/> : <Focus size={16}/>}
-          <select aria-label="选择场景实体" value={body.handle.id} onChange={e => {
-            const b = frame.bodies.find(b => b.handle.id === Number(e.target.value))
-            if (b) select(b.handle)
-          }}>
-            {frame.bodies.map(b => <option key={b.handle.id} value={b.handle.id}>{bodyLabel(b)}</option>)}
-          </select>
-          <ChevronDown size={12}/>
-        </label>
-        {!selectedTarget && <small>目标 #{target}</small>}
-      </div>
+      <BodyPicker session={session} select={select}/>
       <div className="coordinates" data-testid="position" aria-label="所选实体坐标">
         {(['x', 'y', 'z'] as const).map(axis => <span key={axis}><b>{axis.toUpperCase()}</b>{body.position[axis].toFixed(2)}</span>)}
       </div>
     </div>
   </>
+}
+
+export function TrialProgress({ session, openTrials }: { session: Session; openTrials(): void }) {
+  const { challenge, progress } = session
+  if (!challenge || !progress) return null
+  return <button className={'trial-progress' + (progress.complete ? ' done' : '')} onClick={openTrials}>
+      <span>{progress.complete ? <Check size={16}/> : <Trophy size={14}/>}
+        {progress.complete ? '试炼完成' : progress.label}<ChevronDown size={12}/></span>
+      <span>{challenge.detail}</span>
+      <i style={{ '--progress': progress.value * 100 + '%' } as CSSProperties}/>
+    </button>
+}
+
+export function BodyPicker({ session, select }: { session: Session; select(handle: EntityHandle): void }) {
+  const { selected: body, target, frame } = session
+  const selectedTarget = target === body.handle.id
+  const aim = frame.bodies.find(b => b.handle.id === target)
+  return <div className="selection">
+    <label className="select-body" title={selectedTarget ? '施法目标，可点击场景中的测试物切换' : '查看实体，施法目标为 #' + target}>
+      {selectedTarget ? <Crosshair size={16}/> : <Focus size={16}/>}
+      <select aria-label="选择场景实体" value={body.handle.id} onChange={e => {
+        const b = frame.bodies.find(b => b.handle.id === Number(e.target.value))
+        if (b) select(b.handle)
+      }}>
+        {frame.bodies.map(b => <option key={b.handle.id} value={b.handle.id}>{bodyLabel(b)}</option>)}
+      </select>
+      <ChevronDown size={12}/>
+    </label>
+    {!selectedTarget && <small>目标 {aim ? bodyLabel(aim) : '#' + target}</small>}
+  </div>
 }
 
 const views = [

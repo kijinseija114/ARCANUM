@@ -1,5 +1,6 @@
 import type { SceneBody, Vec3 } from '../contracts'
 import { defaultLoadout, derive, type Loadout, validLoadout } from './equipment'
+import type { Exposure } from './exposure'
 import { walk, type Terrain, type Traveller, type WalkInput } from './motion'
 
 // Preserve fill ratios. Clamping to a smaller pool then equipping the larger
@@ -19,6 +20,7 @@ export class Character {
   private recovery = 0
   private impactCooldown = 0
   private down = false
+  private dose = 0
   magicHit?: { direct: boolean; blast: boolean; loss: number; blocked: number }
 
   constructor(loadout: Loadout) {
@@ -27,6 +29,7 @@ export class Character {
 
   get stamina() { return Math.ceil(this.endurance / 600) }
   get recovering() { return this.down }
+  get massKg() { return 65 + this.stats.weight }
 
   equip(loadout: Loadout) {
     if (!validLoadout(loadout)) return '配装中有未知部件。'
@@ -52,6 +55,22 @@ export class Character {
 
   hurt(raw: number) {
     return this.takeDamage(raw).loss
+  }
+
+  // Measured at the physics cadence. A quick crossing and a prolonged
+  // stay in the same plume have very different consequences.
+  expose({heat,breath}: Exposure) {
+    if(breath>.04) {
+      this.endurance=Math.max(0,this.endurance-Math.round(306*breath))
+      this.rest=Math.max(this.rest,33)
+      if(!this.endurance) this.exhausted=true
+    }
+    const rate=heat*18+(this.endurance===0?breath*10:0)
+    if(!rate || this.down) this.dose=Math.max(0,this.dose-.13)
+    else this.dose+=rate/60
+    if(this.dose<4 || this.down) return 0
+    this.dose-=4
+    return this.hurt(4)
   }
 
   hurtMagic(direct: number, blast: number) {

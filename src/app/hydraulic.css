@@ -1,0 +1,16 @@
+.hydraulic .lab-hint { margin:0 0 8px; }
+.hydraulic label { color:var(--ink); display:block; }
+.hydraulic output { float:right; color:var(--blue); }
+.hydraulic input[type=range] { display:block; width:100%; margin:4px 0; accent-color:var(--gold); }
+.hydraulic .flight-profile { min-height:335px; margin-bottom:4px; }
+.hydraulic .flight-caption, .hydraulic .burn-history b { font-size:12px; }
+.hydraulic b { color:#6be6d1; }
+.hydraulic .hydro-control, .hydraulic button[aria-current=step] { color:#ffc279; }
+.hydraulic [role=status] { border-top:1px solid #304052; padding-top:6px; font-size:12px; color:var(--ink); }
+.hydraulic [role=status]:only-child { text-align:center; padding:125px 0; border:none; }
+.hydraulic summary { cursor:pointer; padding:5px 0; color:var(--blue); }
+.hydraulic pre { font:12px/1.6 var(--mono); white-space:pre-wrap; overflow-wrap:anywhere; }
+@media(max-width:540px) {
+  .hydraulic .burn-plots>svg { width:144px; justify-self:center; }
+  .hydraulic .cascade-events button { font-size:12px; padding:4px 0; }
+}

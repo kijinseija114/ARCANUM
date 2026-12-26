@@ -12,6 +12,24 @@ export function assertAlive(host: HostAPI, v: Value | undefined): asserts v is E
 // launch cannot pay only its base fee or start a prepaid steering balance.
 export function quoteMana(host: HostAPI, ins: Instruction, args: Value[]): number | undefined {
   const name = ins.name
+  const transfer=name==='transfer_heat' || name==='conduct_water' || name==='conduct_fuel'
+  if (name === 'summon' || name === 'heat' || transfer || name === 'breach' ||
+    name === 'heat_water' || name === 'heat_air' || name === 'heat_fuel' || name === 'chill_water' ||
+    name === 'chill' || name === 'chill_fuel' || name === 'push_water' || name === 'push_air') {
+    if (name === 'heat' || transfer || name === 'chill') {
+      assertAlive(host, args[0])
+      if (name === 'transfer_heat') assertAlive(host, args[1])
+    }
+    const amount = args.at(-1)
+    if (name !== 'summon' && (typeof amount !== 'bigint' || amount < 1n
+      || amount > (transfer ? 4096n : 32768n))) throw new RangeError('材料操作的法力用量超出范围')
+    const minimum = name === 'summon' ? 32 : Number(amount)
+    const quote = host.quoteMatter?.(name, args.map(v => typeof v === 'object' ? { ...v } : v)) ?? minimum
+    if (!Number.isSafeInteger(quote) || quote < minimum || (name !== 'summon' && quote !== minimum)) {
+      throw new Fault('HOST_RESULT', '宿主返回了无效的材料操作费用。')
+    }
+    return quote
+  }
   if (name !== 'charge' && name !== 'set_velocity' && name !== 'apply_impulse' && name !== 'apply_force') return
   const [entity, input] = args
   assertAlive(host, entity)

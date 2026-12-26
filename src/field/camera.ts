@@ -1,6 +1,6 @@
 import * as T from 'three'
 import { vec3, type Vec3, type WorldFrame } from '../contracts'
-import { type Aim, aimProp } from './expedition'
+import { type Aim, aimProp, canTarget } from './expedition'
 import type { Landmark } from './journey'
 import { clamp, horizontal, REACH, sight, villageTerrain } from './motion'
 import { flat } from './regions/height'
@@ -26,6 +26,8 @@ export class ChaseCamera {
   private takenOver = false
   private fresh = true
   closeView = false
+  shoulderView=false
+  private framing=false
 
   reset() {
     this.yaw = 0
@@ -37,6 +39,7 @@ export class ChaseCamera {
     this.fresh = true
     this.takenOver = false
     this.closeView = false
+    this.frameViewport()
   }
 
   turn(dx: number, dy: number) {
@@ -55,6 +58,18 @@ export class ChaseCamera {
     this.camera.fov = (this.area.indoors ? 58 : 50) + 14 * clamp(1 - this.camera.aspect, 0, .75)
     this.camera.updateProjectionMatrix()
     this.fresh = true
+  }
+
+  /** Move the optical centre in viewport fractions without changing yaw or
+   * perspective. Rendering, ray picking and world markers share this lens. */
+  frameViewport(right = 0, down = 0) {
+    this.framing=!!(right || down)
+    if (!right && !down) {
+      this.camera.clearViewOffset()
+      return
+    }
+    const { aspect } = this.camera
+    this.camera.setViewOffset(aspect, 1, -aspect * right, -down, aspect, 1)
   }
 
   update(dt: number, feet: Vec3, frame: WorldFrame, arranging: boolean, reduced: boolean) {
@@ -88,7 +103,9 @@ export class ChaseCamera {
     } else if (this.reveal < .02) this.spread = 0
     this.reveal = T.MathUtils.lerp(this.reveal, wide ? clamp(count / 85, .63, 1) : 0, step)
     const show = this.reveal
-    const shoulder = Math.max(0, .65 - portrait * 1.42) * clamp((this.distance - 3.5) / 3.5, 0, 1)
+    const aimed=this.shoulderView && !this.framing && !this.area.indoors
+    const shoulder = aimed ? Math.min(1.86,this.distance*.34)*(1-show) :
+      Math.max(0, .65 - portrait * 1.42) * clamp((this.distance - 3.5) / 3.5, 0, 1)
     const local = new T.Vector3(feet.x + c * shoulder,
       feet.y + clamp(1.1 + this.distance * .136, 1.53, 2.21), feet.z - s * shoulder)
     const anchor = new T.Vector3(feet.x, feet.y + 1.63, feet.z)
@@ -151,6 +168,15 @@ export class ChaseCamera {
       pivot.copy(eye).add(direction)
     }
     this.closeView = eye.distanceTo(anchor) < (this.closeView ? 1.4 : 1.2)
+    if(!this.framing) {
+      // Off-axis framing leaves the centre of the channel free of the
+      // staff. Collapse the offset with the actual boom at a wall.
+      const lateral=(pivot.x-feet.x)*c-(pivot.z-feet.z)*s
+      const shift=aimed && !this.closeView ? clamp(lateral*(1-show)*(1-close)/
+        (2*halfFov*(visibleArm+5.4)),0,.24):0
+      if(shift) this.camera.setViewOffset(aspect,1,-aspect*shift,0,aspect,1)
+      else if(this.camera.view?.enabled) this.camera.clearViewOffset()
+    }
     this.camera.position.copy(eye)
     this.camera.lookAt(pivot)
     this.camera.updateMatrixWorld()
@@ -160,9 +186,28 @@ export class ChaseCamera {
     this.ray.setFromCamera(new T.Vector2(x, y), this.camera)
     const ray = this.ray.ray, eye = position(ray.origin)
     if (!ground) {
+      // Door and window apertures are interactive even when swung open.
+      // Use the actual panel box so a click below the window hits its sill.
+      if (frame.panels?.length) {
+        const up = new T.Vector3(0, 1, 0), local = new T.Ray(), bounds = new T.Box3()
+        const hit = new T.Vector3()
+        let nearest = Infinity
+        for (const panel of frame.panels) {
+          if (panel.broken || panel.hidden) continue
+          const { half, center, yaw } = panel
+          local.origin.copy(ray.origin).sub(center).applyAxisAngle(up, -yaw)
+          local.direction.copy(ray.direction).applyAxisAngle(up, -yaw)
+          bounds.min.copy(half).negate()
+          bounds.max.copy(half)
+          if (!local.intersectBox(bounds, hit)) continue
+          const distance = local.origin.distanceTo(hit)
+          if (distance < nearest) nearest = distance
+        }
+        if (nearest < Infinity) return { point: position(ray.at(nearest, hit)) }
+      }
       let best = Infinity, chosen: Aim | undefined
       for (const b of frame.bodies) {
-        if (b.role === 'summoned') continue
+        if (!canTarget(b)) continue
         const p = new T.Vector3().copy(b.position)
         const depth = p.distanceTo(ray.origin)
         const d = ray.distanceToPoint(p)

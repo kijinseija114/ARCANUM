@@ -99,6 +99,8 @@
 .momentum-stats > div:last-child dd, .momentum-hits dd { color: var(--gold); }
 .momentum-hits, .momentum-body { display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 16px; }
 .momentum-body { padding-block: 5px 3px; }
+.matter-readout strong { color: var(--gold); }
+.matter-readout b { color: var(--blue); }
 .momentum-hits div { display: flex; gap: 6px; }
 @container (max-width: 710px) {
   .momentum-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }

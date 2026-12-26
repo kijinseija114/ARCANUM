@@ -3,28 +3,28 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import type { SceneBody } from '../contracts/world'
 import type { EntityHandle } from '../contracts/values'
 import { sameEntity } from '../contracts/values'
+import { mountInstruments, type instrumentGeometry } from './instruments'
+import { halfHeight, surfaceAttributes, surfaceFragment, surfaceVertex, writeSurface } from './surface'
 import { additive, addLight, batch, commit, directLights, MAX_BODIES, stamp, TAU, type Uniforms } from './shared'
 
 function crystalCut() {
   const positions: number[] = [], bary: number[] = []
-  function ring(i: number, h: number, r: number, offset: number) {
-    const a = TAU * (i + offset) / 6
-    return [Math.sin(a) * r, h, Math.cos(a) * r]
+  function ring(i: number, h: number) {
+    const a = TAU * i / 8
+    return [Math.sin(a), h, Math.cos(a)]
   }
   function triangle(a: number[], b: number[], c: number[]) {
     positions.push(...a, ...b, ...c)
     bary.push(1, 0, 0, 0, 1, 0, 0, 0, 1)
   }
-  for (let i = 0; i < 6; i++) {
-    const a = ring(i, -.78, .86, .04), b = ring(i + 1, -.78, .86, .04)
-    const c = ring(i, .61, 1, .29), d = ring(i + 1, .61, 1, .29)
-    const e = ring(i, 1.15, .598, .041), f = ring(i + 1, 1.15, .598, .041)
-    triangle([0, -1.678, 0], b, a)
+  const tip = 1.275 / .76
+  for (let i = 0; i < 8; i++) {
+    const a = ring(i, -.46), b = ring(i + 1, -.46)
+    const c = ring(i, .46), d = ring(i + 1, .46)
+    triangle([0, -tip, 0], b, a)
     triangle(a, b, c)
     triangle(b, d, c)
-    triangle(c, d, f)
-    triangle(c, f, e)
-    triangle(e, f, [0, 1.678, 0])
+    triangle(c, d, [0, tip, 0])
   }
   const geometry = new T.BufferGeometry()
   geometry.setAttribute('position', new T.Float32BufferAttribute(positions, 3))
@@ -34,18 +34,22 @@ function crystalCut() {
 }
 
 const bodyVS =/* glsl */`
+  ${surfaceVertex}
   varying vec3 vC, vP, vN, vLocal, vNorm;
   #ifdef FACET
     attribute vec3 bary;
     varying vec3 vBary;
   #endif
   void main(){
+    readSurface();
     #ifdef FACET
       vBary=bary;
     #endif
     vec4 world=instanceMatrix*vec4(position,1.);
     vP=world.xyz;
-    vN=normalize(mat3(instanceMatrix)*normal);
+    mat3 m=mat3(instanceMatrix);
+    vec3 sq=vec3(dot(m[0],m[0]),dot(m[1],m[1]),dot(m[2],m[2]));
+    vN=normalize(m*(normal/sq));
     vLocal=position;
     vNorm=normal;
     vC=instanceColor;
@@ -54,6 +58,7 @@ const bodyVS =/* glsl */`
 `
 
 const gemFS =/* glsl */`
+  ${surfaceFragment}
   uniform sampler2D uNoise;
   uniform float uTime, uCast;
   varying vec3 vC, vP, vN, vLocal, vBary;
@@ -67,7 +72,7 @@ const gemFS =/* glsl */`
     float edge=1.-smoothstep(.0,.95,min(b.x,min(b.y,b.z)));
     float fresnel=pow(1.-max(0.,dot(V,N)),2.);
     float fracture=texture2D(uNoise,p.xy*.68+T.zy*.31).r;
-    float plane=abs(fract(sin(dot(N,vec3(31.67,19.34,23.9)))*83.17));
+    float plane=.5+.49*sin(dot(N,vec3(4.3,5.7,7.5)));
     float light=.12+plane*.95+.38*sin(3.4*p.y+R.x*3.5);
     vec2 center=(vLocal.xy+vec2(.04,.05))*vec2(1.94,.96);
     float core=exp(-dot(center,center)*2.65);
@@ -80,13 +85,14 @@ const gemFS =/* glsl */`
     col+=vec3(.21,.036,.34)*vC.b*(1.-smoothstep(-1.5,-.3,p.y));
     col+=vC*(core*.85+fresnel*.32+glint*.48);
     col+=vec3(plane*.083+flare*.89)*max(light,0.);
-    col+=edge*(vC*.76+.23)+core*core*.68;
+    col+=edge*(vC*.37+.16)+core*core*.68;
     col+=vC*.21*(.5+.5*sin(p.y*7.+uTime*2.8+R.x*4.))*(.21+uCast);
-    gl_FragColor=vec4(col,1.);
+    gl_FragColor=vec4(surfaceColor(col,vLocal),1.);
   }
 `
 
 const solidFS =/* glsl */`
+  ${surfaceFragment}
   ${directLights}
   uniform sampler2D uNoise;
   varying vec3 vC, vP, vN, vLocal, vNorm;
@@ -114,15 +120,17 @@ const solidFS =/* glsl */`
           +border(diamond-.372,.019)+1.-smoothstep(.205,.24,diamond);
       float corners=step(1.28,diamond)*border(box-.65,.061);
       vec3 trim=mix(vec3(.79,.58,.306),vC,accent*.85);
-      col*=.58+smoothstep(.77,.89,box)*.39;
-      col+=trim*(.22+lit*.34+fresnel*.42)*border(box-.886,.044);
-      col+=(filigree+corners)*trim*(.38+accent*.62);
+      if(vDetails.w<.5 && vDetails.x<2.5){
+        col*=.58+smoothstep(.77,.89,box)*.39;
+        col+=trim*(.22+lit*.34+fresnel*.42)*border(box-.886,.044);
+        col+=(filigree+corners)*trim*(.38+accent*.62);
+      }
     #else
       col*=.69+map.r*.62;
       col+=vec3(.106,.139,.19)*(1.-smoothstep(.0,.044,abs(map.r-.48)));
     #endif
     col+=illumination(vP,N,V);
-    gl_FragColor=vec4(col,1.);
+    gl_FragColor=vec4(surfaceColor(col,vLocal),1.);
   }
 `
 
@@ -200,7 +208,7 @@ export function createBodies(scene: T.Scene, common: Uniforms) {
   const pos = rockGeo.getAttribute('position')
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i)
-    const v = .977 + .057 * Math.sin(x * 8.19 + y * 11.89 + z * .74)
+    const v = .977 + .023 * Math.sin(x * 8.19 + y * 11.89 + z * .74)
     pos.setXYZ(i, x * v, y * v, z * v)
   }
   rockGeo.computeVertexNormals()
@@ -240,36 +248,71 @@ export function createBodies(scene: T.Scene, common: Uniforms) {
       }`,
   }), 1, 10)
   const all = [crystal, cube, stone, light, glow, shadow, pool, selection]
+  for (const mesh of [crystal, cube, stone]) surfaceAttributes(mesh)
+  let instruments: ReturnType<typeof mountInstruments> | undefined
+  function install(assets: ReturnType<typeof instrumentGeometry>) {
+    instruments = mountInstruments(scene, common, assets)
+    all.push(instruments.dial.mesh, instruments.cradle.mesh)
+  }
   const transform = new T.Matrix4(), rgb = new T.Color()
   const scale = new T.Vector3(), quat = new T.Quaternion(), p = new T.Vector3()
   const white = new T.Color(1, 1, 1)
+  const fire = new T.Color(1, .49, .09)
   const emitters: SceneBody[] = []
   function update(list: readonly SceneBody[], chosen: EntityHandle | null) {
     common.uLightCount.value = 0
     emitters.length = 0
     for (const b of all) b.count = 0
     for (const b of list) {
+      if (b.flowing) {
+        if (chosen && sameEntity(b.handle, chosen)) stamp(selection, b.position, white, .47, .47, 0)
+        continue
+      }
       const { position, rotation, size, color, shape } = b
       const gem = shape === 'Crystal' || shape === 'Shard'
-      const batch = gem ? crystal : shape === 'Light' ? light : shape === 'Cube' ? cube : stone
-      if (batch.count >= MAX_BODIES) continue
+      const plasma = shape === 'Plasma'
+      const orb = shape === 'Light' || plasma
+      const instrument = b.role === 'focus' && gem ? instruments?.cradle
+        : shape === 'Cube' && !b.fragment && b.role !== 'summoned' && b.role !== 'debris'
+          && b.material !== 'Ice' && b.material !== 'Glass' ? instruments?.dial : undefined
+      const mounted = instrument && instrument.mesh.count < instrument.mesh.instanceMatrix.count
       p.copy(position)
       quat.copy(rotation)
-      scale.setScalar(size)
-      if (shape === 'Shard') scale.set(size * .77, size * .90, size * .77)
+      scale.set(size, halfHeight(b), size)
+      if (shape === 'Shard') scale.set(size * .77, size / 1.678, size * .77)
       transform.compose(p, quat, scale)
-      batch.setMatrixAt(batch.count, transform)
-      batch.setColorAt(batch.count++, rgb.setRGB(color.r, color.g, color.b))
+      rgb.setRGB(color.r, color.g, color.b)
+      if (mounted) {
+        const { mesh, readings } = instrument
+        readings.setX(mesh.count, b.damage ?? 0)
+        writeSurface(mesh, b)
+        readings.needsUpdate = true
+        mesh.setMatrixAt(mesh.count, transform)
+        mesh.setColorAt(mesh.count++, rgb)
+        if (gem) transform.scale(scale.setScalar(.938))
+      }
+      const batch = gem ? crystal : orb ? light : shape === 'Stone' ? stone : cube
+      if (!mounted || gem) {
+        if (batch.count >= MAX_BODIES) continue
+        if (!orb) writeSurface(batch, b)
+        batch.setMatrixAt(batch.count, transform)
+        batch.setColorAt(batch.count++, rgb)
+      }
       if (chosen && sameEntity(b.handle, chosen))
         stamp(selection, p, white, Math.max(.47, size * (gem ? 2.14 : 1.98)), Math.max(.47, size * (gem ? 2.14 : 1.98)), 0)
-      const h = Math.max(position.y - size, 0)
+      const h = Math.max(position.y - halfHeight(b), 0)
       const rad = size * (2.23 + Math.min(h, 6) * .42)
-      if (h < 6) stamp(shadow, p, white, rad, (shape === 'Light' ? .29 : .924) / (1 + h), rad * 1.16)
-      if (gem || shape === 'Light') {
+      if (h < 6) stamp(shadow, p, white, rad, (orb ? .29 : .924) / (1 + h), rad * 1.16)
+      if (b.burning) {
+        addLight(common, p, fire, 1.74)
+        stamp(pool, p, fire, size * 4.8, .62 / (1 + h), size * 6)
+      }
+      if (gem || orb) {
         if (b.role === 'focus') addLight(common, p, color, 1.8)
         else emitters.push(b)
-        const radius = shape === 'Light' ? size * 7.92 : size * 3.04
-        stamp(glow, p, rgb, radius, radius, shape === 'Light' ? size * .61 : 0)
+        const radius = plasma ? .26 + Math.min(1.2, Math.sqrt(b.thermalJ ?? 0) * .025)
+          : orb ? size * 7.92 : size * 3.04
+        stamp(glow, p, rgb, radius, radius, orb ? size * .61 : 0)
         if (h < 8) stamp(pool, p, rgb, radius * 1.04, (gem ? .854 : .59) / (1 + h * .54), radius * 1.84)
       } else if (b.role === 'moving' || b.role === 'fixed') {
         stamp(pool, p, rgb, 1.42, .243, 2.19)
@@ -278,8 +321,9 @@ export function createBodies(scene: T.Scene, common: Uniforms) {
     const n = Math.min(5, emitters.length)
     for (let i = 0; i < n; i++) {
       const body = emitters[Math.floor((i + .37) * emitters.length / n)]
-      addLight(common, body.position, body.color, .61)
+      const power = body.shape === 'Plasma' ? .12 + Math.min(2, (body.thermalJ ?? 0) / 512) : .61
+      addLight(common, body.position, body.color, power)
     }
   }
-  return { update, glow, pool, commit() { for (const mesh of all) commit(mesh) } }
+  return { install, update, glow, pool, commit() { for (const mesh of all) commit(mesh) } }
 }

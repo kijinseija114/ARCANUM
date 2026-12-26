@@ -1,4 +1,5 @@
 import * as T from 'three'
+import type {WorldFrame} from '../../contracts'
 import type { Sky } from '../calendar'
 import { regions, type RegionId } from '../atlas/routes'
 import type { Region } from '../regions'
@@ -13,6 +14,7 @@ import { addHorizon } from './horizon'
 import { addLanternLight } from './lights'
 import { addOrchard } from './orchard'
 import { addPrecipitation } from './precipitation'
+import {Breeze} from './breeze'
 import { addSunShadows } from './shadows'
 import { addVillageShops } from './shops'
 import type { Glow } from './shops'
@@ -49,7 +51,8 @@ export function createVillage(scene: T.Scene, low: boolean) {
   const skyLight = createDaylight(root, scene.fog)
   const { light } = skyLight
   const time = { value: 0 }
-  const precipitation = addPrecipitation(root, low)
+  const breeze=new Breeze()
+  const precipitation = addPrecipitation(root, low,breeze)
   addSky(root, low, time, light)
   let painted = new Map<T.MeshBasicMaterial, T.Color>()
   const fog = scene.fog
@@ -102,9 +105,9 @@ export function createVillage(scene: T.Scene, low: boolean) {
       addSunShadows(layer, light.uSun, light.uDirect)
       addHorizon(layer, time, glows, low, light)
       updateCanopies = addOrchard(layer, time, low, shadow, light)
-      addLanternLight(layer, time, glows, low, light)
+      addLanternLight(layer, time, glows, low, light,breeze)
     } else {
-      updateDistrict = addDistrict(layer, region.id, region.model, low, sight)
+      updateDistrict = addDistrict(layer, region.id, region.model, low,breeze,sight)
     }
     layer.traverse(node => {
       if (node instanceof T.Mesh && node.material instanceof T.MeshBasicMaterial) {
@@ -125,14 +128,15 @@ export function createVillage(scene: T.Scene, low: boolean) {
     light, enter,
     trail: (path: readonly Corner[], quiet: boolean) => showTrail?.(path,quiet),
     guide(to?: RegionId) { next = to },
-    update(dt: number, elapsed: number, camera: T.PerspectiveCamera, sky: Sky, strength: number, reduced: boolean, quiet: boolean) {
+    update(dt: number, elapsed: number, camera: T.PerspectiveCamera, sky: Sky, strength: number, reduced: boolean, quiet: boolean,frame?:WorldFrame) {
       time.value = elapsed
+      breeze.update(elapsed,frame?.wind??sky.wind,reduced)
       updateCanopies?.(camera)
       signs?.(camera, quiet, next)
       const eclipse = light.uEclipse.value
       const fade = 1 - Math.exp(-dt * (strength > eclipse ? 3.1 : 2.6))
       skyLight.update(sky, elapsed === 0 ? 0 : T.MathUtils.lerp(eclipse, strength, fade))
-      updateDistrict?.(elapsed, fog, reduced, light)
+      updateDistrict?.(elapsed, fog, reduced, light,frame)
       const exposure = !updateDistrict || address ? 1 : 1 - light.uDay.value *
         (active === 'sanctum' || active === 'snow' ? .29 : active === 'desert' ? .22 : .15)
       for (const [material, color] of painted) {

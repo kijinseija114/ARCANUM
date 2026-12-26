@@ -1,0 +1,71 @@
+.v-kks-model { position: relative; }
+.v-kit-wardrobe .v-kks-expressions {
+  grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: 7px;
+}
+.v-kit-wardrobe .v-kks-tailor {
+  margin-top: 7px; grid-template-columns: repeat(2,minmax(0,1fr));
+}
+.v-kks-tailor label {
+  display: flex; align-items: center; gap: 5px; color: var(--brass); white-space: nowrap;
+}
+.v-kks-tailor select {
+  flex: 1; min-width: 0; height: 38px; padding: 0 5px; color: var(--vellum);
+  font: inherit; background: #181d38; border: 1px solid #dfcfbd4d; border-radius: 5px;
+}
+.v-kks-tailor select:focus-visible { outline: 2px solid var(--brass); }
+.v-kit-wardrobe .v-kks-tailor[hidden] { display: none; }
+.v-kks-tailor > button { grid-column: 1 / -1; }
+.v-kit-wardrobe .v-kks-looks {
+  grid-template-columns: 1.1fr 1fr 1fr; gap: 6px; margin-top: 14px;
+}
+.v-kit-wardrobe .v-kks-looks button, .v-kit-wardrobe .v-kks-tailor button {
+  padding: 0 3px; min-height: 38px; font-size: 13px;
+}
+.v-kks-looks button:disabled, .v-kks-tailor button:disabled {
+  cursor: default; color: var(--kit-quiet); opacity: .75;
+}
+.v-kks-looks button[aria-expanded="true"], .v-kks-looks button:last-child:enabled {
+  color: #ffdfa3; border-color: #eac285cc; background: #634e617a;
+}
+.v-kks-model canvas { cursor: grab; touch-action: pan-y; }
+.v-kks-model canvas:active { cursor: grabbing; }
+.v-kks-model canvas:focus-visible { outline: 2px solid var(--brass); }
+.v-kks-views {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 6px;
+}
+.v-kks-model button {
+  min-height: 38px; padding: 0 5px; font-size: 13px; background: #101a30ca;
+  border: 1px solid #d8e3ff30; color: var(--vellum); border-radius: 4px;
+}
+.v-kks-model button:hover, .v-kks-model button[aria-pressed="true"] {
+  color: #ffdfa3; border-color: #eac285cc; background: #443449;
+}
+.v-kks-model > .v-kks-fabric {
+  position: absolute; left: 8px; top: calc(50% - 21px); transform: translateY(-50%);
+  display: flex; flex-direction: column; gap: 5px; align-items: center; color: #ffdfa3; font-size: 13px; text-shadow: 0 1px 2px #181628;
+}
+.v-kks-fabric button {
+  min-height: 34px; width: 36px; padding: 1px; display: grid; place-items: center;
+}
+.v-kks-fabric button.v-kks-link {
+  font-size: 11px; color: var(--brass);
+}
+.v-kks-fabric button[data-tone]::after {
+  content: ""; width: 21px; height: 21px; border-radius: 50%;
+  border: 1px solid #ffecd68c; background: linear-gradient(135deg,#ffedd1 48%,#2a2338 52%);
+}
+.v-kks-fabric button[data-tone="rose"]::after { background: linear-gradient(135deg,#ff9aa7,#97244f); }
+.v-kks-fabric button[data-tone="indigo"]::after { background: linear-gradient(135deg,#bcaaff,#50329c); }
+.v-kks-fabric button[data-tone="jade"]::after { background: linear-gradient(135deg,#88e2bf,#166963); }
+@media (max-width: 680px), (max-height: 550px) {
+  .v-kks-model > .v-kks-fabric { top: 7px; transform: none; gap: 4px; }
+  .v-kks-fabric span { display: none; }
+  .v-kks-fabric button { min-height: 27px; width: 32px; }
+  .v-kks-fabric button[data-tone]::after { height: 17px; width: 17px; }
+  .v-kit-wardrobe h3 { margin: 12px 0 7px; }
+  .v-kit-wardrobe .v-kks-tailor { gap: 6px; }
+}
+@media (max-width: 360px) {
+  .v-kit-wardrobe .v-kks-looks button { font-size: 12px; }
+  .v-kks-tailor label { gap: 3px; font-size: 12px; }
+}

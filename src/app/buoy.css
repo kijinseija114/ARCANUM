@@ -1,0 +1,23 @@
+.buoy .flight-inputs { margin-top: 8px; }
+.buoy .lab-hint { margin-top: 0; }
+.buoy .flight-profile { min-height: 344px; }
+.buoy .flight-profile > [role=status]:only-child { padding: 128px 6%; text-align: center; }
+.buoy progress { display: block; width: 100%; accent-color: var(--mint); margin: 10px 0; }
+.buoy-plots { display: grid; grid-template-columns: minmax(0, 166px) minmax(0, 1fr); gap: 12px; align-items: center; }
+.buoy .flight-caption { gap: 2px 7px; }
+.buoy-plots svg { margin: 4px auto; }
+.buoy-forces span:first-child { color: var(--mint); }
+.buoy-forces span + span { color: var(--gold); }
+.buoy-heat { margin: 5px 0; display: flex; gap: 10px; align-items: center; }
+.buoy-heat i { width: 66px; height: 6px; border-radius: 4px; background: linear-gradient(90deg,#2499ff,#ffb86a); }
+.buoy .flight-profile input { width: 100%; accent-color: var(--gold); margin: 0; padding: 0; min-height: 22px; display: block; }
+.buoy .cascade-events button { padding: 5px 3px; }
+.buoy .cascade-events button[aria-current=step] { color: var(--gold); }
+.buoy-previous { font-size: 12px; margin-top: 4px; }
+.buoy summary { cursor: pointer; color: var(--blue); }
+.buoy pre { padding: 12px; margin: 8px 0; background: #091220; color: var(--ink); font: 12px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 540px) {
+  .buoy-plots { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .buoy-plots .buoy-tank { width: 148px; }
+  .buoy .cascade-events button { padding: 5px 0; font-size: 12px; }
+}

@@ -1,5 +1,260 @@
 # ARCANUM 验收记录
 
+## 2026 年 12 月 24–25 日　自由漫游与直接施法
+
+生产构建和类型检查通过。108 个文件中 945 项单元与集成测试、9 组物理测量、80 项离线浏览器测试全部通过。完整的 Chrome 回归用时 11 分 30 秒，包含 10 项直接施法用例。早期记录按当时版本保留，当前首页入口和手势见[自由漫游](COMMONS.md)。
+
+| 操作 | 核对结果 |
+| --- | --- |
+| 直接瞄准 | [浏览器测试](../tests/e2e/direct.spec.ts)从首页进入，确认没有弹窗、工坊编辑器和六格术式栏。隐藏界面后仍能点燃油膜。中途按 Esc、失焦或触控中断均没有扣法力。 |
+| 同一处浮油 | 引火连线从炉石引热，反向拖动也向油膜传热。御风掷石在出手前不扣费，随后通过物体接触引燃，手势直接转移的热量为零。[手势集成测试](../tests/integration/hand.test.ts)还覆盖热裂碎块被渠沿挡住的情形。 |
+| 水与冰 | 从水车开闸，观察水流、油火和冰缘。关掉界面走进薄冰，实测记录到破冰。离村去草原结冰、回村、重访草原，能在同一片冰上加热融化。[浅滩与深井](../tests/integration/shore.test.ts)另检查干湿岸、柱子、井沿、井口与顶棚的可见性。 |
+| 金穗原 | [同初态的三条分支](../tests/integration/harvest.test.ts)分别验证相邻麦捆被引燃、推开隔断火势、导热灭火。浏览器从出生点对大捆蓄满引火，用渠水吸热时另一捆保持完好。复原后再次点火，未干预时两捆都在燃烧。 |
+| 烟与气流 | 点燃浴屋柴捆后关门。固定步测试中，47 步后室内表压超过 540 Pa，开窗后出现出流，窗板应力降到原值的三成以下。向内送风途中关门会中止动作和后续扣费。部分浸水、沉底和再浮起的检查见[浸水燃烧](../tests/physics/immersed-fire.test.ts)。 |
+| 绘制与收支 | [冰缘网格](../tests/rendering/basins.test.ts)凹凸转角共用顶点，保留各柱中心的实测值。[火焰和烟气](../tests/rendering/reactions.test.ts)另测熄灭后的消散和减少动态效果。八组[村庄能量对照](ENERGY.md#同场对照)的最高全场残差约 0.3563 J，所有组的热与化学残差峰值小于 0.000002 J。 |
+
+村庄、区域水域与室内气室都是有限分辨率模型。上述误差只对应脚本的时段和初态。室外烟迹是由风驱动的局部表现。跨区的现场保存在本次旅途的内存中，村庄和当前区域可同时运行。角色暴露按玩法曲线结算，麦捆使用木料热学参数。
+
+### 在本机复测
+
+~~~powershell
+npm.cmd run build
+npm.cmd test -- --maxWorkers=2
+foreach ($name in 'commons','delta','physics','matter','buoy','tide','air','fluids','estuary') {
+    node "tools/measure-$name.mjs"
+    if ($LASTEXITCODE -ne 0) { throw "测量失败 $name" }
+}
+$env:ARCANUM_OFFLINE = '1'
+$env:ARCANUM_KKS = '1'
+$env:ARCANUM_CAPTURE = '1'
+$folder = '.local/roam-check-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
+npm.cmd run test:e2e -- --workers=2 --output=$folder
+~~~
+
+需要本机可用的[角色资源](KKS.md)才能跑换装专项。独立打开首页的生产版用例使用内置角色。另启本地开发服务，在 1440 × 900 桌面与 390 × 844 触屏模拟中核对伊蕾娜的加载、直接施法与火焰反馈。桌面从炉石引热到油面，进入无界面模式走上薄冰。触屏轻点油面，随后切换凝霜。未用实体手机复测。构建仍提示部分分块超过 500 kB。
+
+单独检查开发服务时，测试浏览器只允许访问本机地址，阻断了安全软件注入的外域脚本。为此单独的开发版检查报告了控制台错误，场景操作和角色加载断言均通过。上面的 80 项离线测试直接使用生产构建，完整重跑正常退出。
+
+## 2026 年 12 月 24 日　试验场、实验手册与环境施法
+
+生产构建和类型检查通过。97 个文件中的 874 项单元与集成测试、70 项浏览器测试及下列 9 组物理测量脚本均通过。Vite 仍提示部分构建分块超过 500 kB，编辑器在第一次进入编写模式时加载。
+
+| 玩家操作 | 核对结果 |
+| --- | --- |
+| 首次进入试验场 | 先显示「天体风暴」预演。首次进入「编写法术」前没有请求 Monaco 编辑器。切回试验场保留同一张画布、所选目标和草稿，再次编写仍可撤销。 |
+| 选择实验 | 按「浮力」「开窗」「水锤」可以找到对应实验。浏览目录时回放停在原处，返回时保留实验参数并继续回放。 |
+| 调整条件 | 十项实验在 320 × 568、390 × 844、667 × 375、820 × 680 下逐项检查。窄屏先看结果，展开条件和收起后都检查横向溢出和主要按钮的点击位置。时间轴读秒，模型内腔切片从第 1 层报数。 |
+| 自由漫游 | 按 V 选择五种场地物件，每件给出两三个动作，共 12 个原有术式。读数和能量分开查看，术式页和能量页可用 Esc 返回。用触屏尺寸复核冰面标记、状态条与操作区的遮挡，并验证镜头取景变化前后地面点选一致。 |
+| 查找原语 | [参考索引](../src/app/referenceIndex.ts)覆盖编译器内置原语，按生活用语查找，展开后可读到签名和费用。[界面测试](../tests/integration/ui-readings.test.ts)另查验烟气、浮油和冰层提示的依据及物件与术式的对应关系。 |
+
+复核物理描述时，测试脚本直接读取模拟帧。保持 8.1 J 动能和 32 MP 注能，8 克等离子体命中晶体，杖端反冲为 0.36 N·s。换 1.4 千克岩石后先落地，反冲为 4.7624 N·s。流火冰渠实验中，350 °C 热油在第 57 步入渠，第 161 步融穿冰层。20 °C 对照油也在第 57 步入渠，观察结束时仍有约 4.99 毫米冰。
+
+使用本机 Chrome 的离线模式、触屏模拟和本地角色资源。[触控与读屏检查](../tests/e2e/player-ui.spec.ts)、[自由漫游](../tests/e2e/commons.spec.ts)和[容器切片](../tests/e2e/cavity.spec.ts)随浏览器套件运行。自动检查覆盖选定页面，未进行实体手机或真人读屏测试。
+
+~~~powershell
+npm.cmd run build
+npm.cmd test -- --maxWorkers=2
+foreach ($area in 'delta','physics','matter','buoy','tide','air','fluids','estuary','commons') {
+  node "tools/measure-$area.mjs"
+  if ($LASTEXITCODE -ne 0) { throw "测量失败 $area" }
+}
+$env:ARCANUM_OFFLINE = '1'
+$env:ARCANUM_KKS = '1'
+$folder = '.local/ui-check-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
+npm.cmd run test:e2e -- --workers=2 --output=$folder
+~~~
+
+## 2026 年 12 月 23 日　星栖村同场模拟、能量收支与伊蕾娜
+
+| 检查 | 本轮结果 |
+| --- | --- |
+| 构建与单测 | `npm run build` 通过，含 TypeScript 检查。Vite 提示三个压缩前超过 500 kB 的分块。`npm test -- --maxWorkers=2` 共 96 个文件，867 项通过。 |
+| 操作与显示 | 离线 Chrome 首轮专项 25 项通过，最终构建复测 11 项通过，共覆盖 29 个不同用例。最终复测包含环境施法与源码查看、跨场返回、全部地区连续加载、重试、手机布局、衣柜、容器导入、倾转、冰桥和流火救冰。 |
+| [自由漫游](COMMONS.md) | 12 种 Arc 杖术和 6 个新原语。170 MP 推开液塞时「火引闸」保持等待，320 MP 点燃油气时会开闸。「薄冰断流」在进水口冰厚低于 1 mm 或发生新的冰片二次破裂时关闸。 |
+| [液塞](POCKETS.md)与[浮冰](FROST.md) | 村庄左腔点火的机械残差峰值由 570.76 J 降至 0.090 J，薄冰落球由 35.54 J 降至 0.009 J。场内试球与暖水相互影响，重复护冰可提升承重。 |
+| [能量](ENERGY.md) | 八组静风对照各静置 120 步、跟踪 240 步。热与化学收支最大残差小于 0.000001 J，总残差绝对峰值小于 0.512 J。组合测试同时使用冰渠、高位槽、热室、油壶和 U 形管。 |
+| [伊蕾娜](KKS.md)与[裙褶](CLOTH.md) | 本机原装 04 的 540 帧轨迹，严格裙内相交由 165 帧降至 0 帧，角色更新均值 10.15 → 10.71 ms。离线检查八个部件、十二个染色区和半睁时的反光遮挡。模型、截图与测量记录留在被忽略的本机目录中。 |
+
+此外复测了 `measure-delta`、`measure-estuary`、`measure-tide`、`measure-air`、`measure-fluids`、`measure-buoy`、`measure-matter` 和 `measure-physics`。工坊 350°C 热油实验的首次融穿更新到第 161 步，详见[流火冰渠](DELTA.md)。以下历史版本的数字保留作对照。
+
+```powershell
+npm.cmd run build
+npm.cmd test -- --maxWorkers=2
+node tools/measure-commons.mjs
+$env:ARCANUM_OFFLINE = '1'
+$env:ARCANUM_KKS = '1'
+$env:ARCANUM_CAPTURE = '1'
+$folder = '.local/commons-check-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
+node ./node_modules/@playwright/test/cli.js test --output=$folder --workers=2 --grep '自由漫游环境施法|地图只为实地探索过的地点|全部地区可连续载入|限制存储时仍能|模型内腔识别|流火冰渠|伊蕾娜衣柜|流火救冰|动态容器倾转|踏冰渡渠|星栖村冰桥试载'
+```
+
+## 2026 年 12 月 23 日　模型识别、动态多相容器、流火救冰与伊蕾娜（上轮记录）
+
+| 检查 | 本轮结果 |
+| --- | --- |
+| 构建与回归 | `npm run build` 通过，含 TypeScript 检查。Vite 提示 3 个压缩前大于 500 kB 的脚本分块。`npm test -- --maxWorkers=3` 共 89 个文件，828 项通过。 |
+| 浏览器 | 离线 Chrome 使用本机伊蕾娜。首轮 26 项中 25 项通过，导入用例的标签同时匹配了切片图与滑块。修正为按滑块角色定位。最终构建复测模型导入、三相装填、倾转、流火冰渠、浮标配重、流火救冰和衣柜，共 6 项通过。两轮覆盖 26 项不同用例。 |
+| [模型](CAVITIES.md) | 本机 OBJ、二进制或文本 STL、静态 GLB，覆盖实心反例、薄壁半球、侧孔、分腔与零厚度隔板。导入敞口 27 L 方杯，封口并装入三相试样，油量 2.938 kg。 |
+| [工坊](DELTA.md) | 同样的倾倒条件，350°C 油在 0.95 s 入渠，2.58 s 局部熔通，20°C 对照到 4 s 仍有 4.99 mm 冰。两组油量最大误差均低于 4.4 × 10⁻¹⁵ kg。独立冻胀试验测得 17.70 kPa 峰值表压。 |
+| [地表与水槽](GROUND_OIL.md) | 覆盖双向拖曳、热源点火、薄墙阻断、缺氧与溢油回收。[碎冰](FROST.md)由破口漂出成为刚体，约 20.8 g，再加热成为能沿地形运动的水团。 |
+| [星栖村](RIVER.md) | 无干预会融穿。静风实测封壶 28 MP、按厚度补冰 2,116 MP，两条路线都能保住渠道。本机浏览器验证敞口失败和封壶重试。 |
+| [伊蕾娜](KKS.md) | 本机 Outfit 04 的杖手异袖、分区染色、表情预览与刷新恢复已验证。[布料](CLOTH.md)九组共 4,860 帧。原装 540 帧中仍有 165 帧检出裙褶自交，平均 2.04 对，首次静态裙解算增加约 265 ms。 |
+
+本轮另运行 `node tools/measure-delta.mjs`，以及 `measure-estuary`、`measure-tide`、`measure-air`、`measure-fluids`、`measure-buoy`、`measure-matter` 和 `measure-physics` 七组脚本。对照结果均通过各自的检查。私有模型与含角色的截图不进入分发包。原有验收记录中的数值对应历史版本，最新三种容器数据见[倾转实验](VESSELS.md)。
+
+下方命令在构建完成后单独重跑新增和直接相关的浏览器操作。
+
+```powershell
+$env:ARCANUM_OFFLINE = '1'
+$env:ARCANUM_CAPTURE = '1'
+$env:ARCANUM_KKS = '1'
+$folder = '.local/delta-check-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
+node ./node_modules/@playwright/test/cli.js test --output=$folder --workers=2 --grep '模型内腔识别|流火冰渠|流火救冰|动态容器倾转|浮标配重|伊蕾娜衣柜'
+```
+
+## 2026 年 12 月 23 日　动态容器、受压进水、水锤、油水分层、踏冰与伊蕾娜混搭
+
+| 检查 | 结果 |
+| --- | --- |
+| 单元与集成 | `npm test -- --maxWorkers=3` 共 82 个文件、788 项全部通过。含自定义带孔内腔、刚体质量与热焓、两槽进排水、罐内球净压缩为零、穿板甲时的冰面载荷、破冰和绕行反例。 |
+| 构建 | `npm run build`、最终 `npm run typecheck` 通过。Vite 提示 3 个脚本分块超过 500 kB。 |
+| Chrome 离线回归 | 同一构建 23 项专项均已通过。批次首跑 22 项通过，旧浮标用例仍预期 7 个实验按钮。将其改为逐项核对全部 9 个名称后，单独复跑通过。包括应用内三维回放、自定义方环、油膜、瞬关与缓关、高位槽注水、伊蕾娜薄冰落水和补冰过河、衣柜刷新及既有关卡。 |
+| 数值复测 | [本轮脚本](../tools/measure-estuary.mjs)、原有水槽、通风、融水与浮标 5 个脚本均通过。Rapier 初始化仍有参数弃用提示。 |
+| [动态容器](VESSELS.md) | 三种形状分别静放和施加 1.8 N·m·s 角冲量，最大质量误差小于 3 × 10⁻¹⁴ kg。偏口壶初始 8.404 kg，两秒后剩余 5.187 kg。 |
+| [管路与气室](HYDRAULICS.md) | 瞬关约 78.0 kPa，端板断裂。60 步关阀约 44.26 kPa，端板保持完整。两秒时密闭组进水 27.59 L、表压 6.70 kPa，破盖组进水 32.48 L、表压绝对值小于 1 Pa。 |
+| [油膜](FUEL.md) | 相同 2 m/s 入水推流，零预热右侧油量峰值 21.35 g，未起火。预热 1,250 MP 组在第 61 步开始气相燃烧，三秒释放 258.38 kJ。 |
+| [踏冰](FROST.md) | 默认角色 69.7 kg，脚载 683.76 N。换板甲和翼盔为 85.4 kg，约 837.77 N。沿 4 m 浅渠直接走会跌落。补冰两次后，中央薄带厚度约 34.1 mm，可以通过。 |
+| [伊蕾娜](KKS.md)与[衣层](CLOTH.md) | 原装 540 帧，裙内严格自交对数均值从 143.39 降至 41.51，峰值从 253 降至 56。八套搭配共 4,320 帧未检出受测衣层间、发片与附件的严格相交。帽盔与前发未逐三角形测试。近景沿用本机 0416 和 Outfit 04，未获得同机位 Studio 对照。 |
+
+### 复测入口
+
+从项目根目录运行。含模型的截图与 Playwright 记录留在 Git 忽略的 `.local/`，下方启用本机伊蕾娜资源。工坊试验可独立于角色资源执行。
+
+```powershell
+npm.cmd test -- --maxWorkers=3
+npm.cmd run build
+node tools/measure-estuary.mjs
+node tools/measure-tide.mjs
+node tools/measure-air.mjs
+node tools/measure-fluids.mjs
+node tools/measure-buoy.mjs
+$env:ARCANUM_OFFLINE = '1'
+$env:ARCANUM_CAPTURE = '1'
+$env:ARCANUM_KKS = '1'
+$folder = '.local/estuary-check-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
+node ./node_modules/@playwright/test/cli.js test --output=$folder --workers=2 --grep '动态容器倾转|踏冰渡渠|管路与气室|水位与冰桥|星栖村冰桥试载|浮标配重|琥珀油|伊蕾娜衣柜|回火警戒|通风复燃|配装可预览|鼠标环视与缩放|工坊往返可带上|物理装配从隔离实测|工坊常用操作|材料实验|汽坊排险|皇城坊图可引路|伊蕾娜主角|融水与蒸汽|蒸汽调压|冰库救火'
+```
+
+
+## 2026 年 12 月 23 日　水位、冰桥、燃液、分布载荷与独立衣柜
+
+| 检查 | 实测结果 |
+| --- | --- |
+| `npm test -- --maxWorkers=4` | 73 个文件、741 项通过，含单侧破口横流拖球、局部相变、制冷预扣、槽内外质量收支、冷热油盘、加载位置、组合破坏、导轨及换装回归。 |
+| 离线 Chrome | 最终构建 19 项专项测试全部通过，用时 2.8 分钟。覆盖窄屏水量收支、伊蕾娜试载时薄冰断裂与加厚通关、琥珀油调校、独立衣柜，以及既有工坊和村庄操作。 |
+| 既有物理回归 | 通风、融水与浮标测量脚本均通过。开窗后 25 步气相起火，下坡闭阀第 158 步破裂，150 g 缓冲球峰值排量 185.45 mL。 |
+| `npm run build` | TypeScript 与 Vite 通过，3 个 JS 分块大于 500 kB。 |
+| `node tools/measure-tide.mjs` | [水槽](BASIN.md)四组和[试载架](FROST.md)三组。全浸没排量 2.57244 L，满槽 2.5 秒越沿 1.04942 kg。各组质量最大误差小于 10⁻⁷ kg，按平均水位反算体积误差小于 10⁻⁸ m³。 |
+| [结构](LOADS.md) | 同一块板按水压或气压单独加载时均完好，叠加后等效均布压差 1138.62 Pa，超过试验件 1000 Pa 额定值，首步全槽流出 3.10 kg。 |
+| [琥珀油](FUEL.md) | 同量空气供热、改变油盘供热，可区分未点燃、达标和超过压力上限。弱窗组在第 41 步起火、第 90 步破窗，第 240 步探针表压约 0.29 kPa。 |
+| [伊蕾娜衣柜与近景](KKS.md) | 本机 0416 增强模型，外观、头饰和染色独立于属性装备。原装之外增加星仪礼服新配饰与下摆，施法第 309 帧复拍未再看到受压侧发灰条。没有同角色同机位 Studio 真值。 |
+| [碰撞测量](CLOTH.md) | 四套各 540 步，受检层间和发片配件未检出严格相交。原装 540 帧逐帧检查，裙内自交均值 224.87 降至 143.39 对，峰值 340 降至 253 对，仍有残留。 |
+
+### 复测这轮改动
+
+物理实验和角色主机是本项目的 Rapier、TypeScript 与 Three.js。浏览器测试条件为本机 Chrome、离线夹具和指定的本机模型。含角色的记录留在 Git 忽略的 `.local/`。下列命令按新的时间标签保存截图。
+
+```powershell
+npm.cmd test -- --maxWorkers=4
+npm.cmd run build
+node tools/measure-tide.mjs
+node tools/measure-air.mjs
+node tools/measure-fluids.mjs
+node tools/measure-buoy.mjs
+$env:ARCANUM_OFFLINE = '1'
+$env:ARCANUM_CAPTURE = '1'
+$env:ARCANUM_KKS = '1'
+$folder = '.local/tide-check-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
+node ./node_modules/@playwright/test/cli.js test --output=$folder --workers=2 --grep '水位与冰桥|星栖村冰桥试载|浮标配重|琥珀油|伊蕾娜衣柜|回火警戒|通风复燃|配装可预览|鼠标环视与缩放|工坊往返可带上|物理装配从隔离实测|工坊常用操作|材料实验|汽坊排险|皇城坊图可引路|伊蕾娜主角|融水与蒸汽|蒸汽调压|冰库救火'
+```
+
+关卡早期测试暴露了两个影响实际操作的问题。托板可能遮挡水面取样，已调整支撑范围和进入站位。风还能让试球在卸托前滚动，已增加试载专用竖直导轨。多云、雨天和雪天分别等待 95、240、60 步后再试，测试保留原有薄冰断裂、厚冰承重和水面无冰三组对照。工坊无导轨，破口处的横流仍能拖走浮球。
+
+## 2026 年 12 月 23 日　双向浮力、逐水团温度、回火警戒与伊蕾娜（上轮记录）
+
+| 检查 | 实测结果 |
+| --- | --- |
+| `npm test -- --maxWorkers=4` | 65 个文件，681 项通过。包括水体与刚体间的冲量、局部传热、控重悬停、烟气守恒、隔墙、热源、法力预算和失败回滚。 |
+| `npm run build` | TypeScript 与 Vite 均通过。3 个 JS 分块超过 500 kB。 |
+| `node tools/measure-buoy.mjs` | [浮标校准](BUOY.md)中 500 g 球下沉，150 g 球开启缓冲后排水峰值从 300.93 降到 185.45 mL，末段平均排量 146.98 mL。 |
+| `node tools/measure-air.mjs` | [通风](AIR.md)和[烟气](SMOKE.md)各四组。开窗和破窗后第 25 步发生气相燃烧，再过 23 步木料复燃。密闭组和先降温组在观察窗口内均无爆燃。 |
+| `node tools/measure-fluids.mjs` | [融水与蒸汽](FLUIDS.md)下坡闭阀组，第 41 步接触、第 42 步汽化、第 158 步破裂。反坡、无热源和开阀组均未破裂。三种调压路线达标。 |
+| 离线 Chrome | 最终 15 项专项测试通过，覆盖两个工坊实验、回火警戒的两种结局、伊蕾娜换装、工坊无障碍检查与村庄旧关卡。初次并行回归在挥杖尚未完成时重复输入，已改为等待动作结束，保留两次木温和最终结局断言。 |
+| 本机角色 | [三套配装](KKS.md)各 540 步。受检层间、头发与装备配对未检出严格相交。[裙面内部](CLOTH.md)每套抽测 18 帧，相交峰值从 1731 对降至 332 对，仍有褶皱自交和局部侧发细条。 |
+
+本机已有伊蕾娜增强模型时，可在 PowerShell 中运行下列命令。浏览器复测把截图存入新的本地目录。碰撞测量依赖未随仓库分发的模型与测量脚本。
+
+```powershell
+npm.cmd test -- --maxWorkers=4
+npm.cmd run build
+node tools/measure-buoy.mjs
+node tools/measure-air.mjs
+node tools/measure-fluids.mjs
+$env:ARCANUM_OFFLINE = '1'
+$env:ARCANUM_CAPTURE = '1'
+$env:ARCANUM_KKS = '1'
+$folder = '.local/smoke-check-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
+node ./node_modules/@playwright/test/cli.js test --output=$folder --workers=2 --grep '回火警戒|浮标配重|通风复燃|配装可预览|鼠标环视与缩放|工坊往返可带上|物理装配从隔离实测|工坊常用操作|材料实验|汽坊排险|皇城坊图可引路|伊蕾娜主角|融水与蒸汽|蒸汽调压|冰库救火'
+```
+
+## 2026 年 12 月 23 日　建筑通风、三维水体与伊蕾娜（上轮记录）
+
+| 检查 | 实测结果 |
+| --- | --- |
+| `npm test -- --maxWorkers=4` | 57 个文件、639 项通过。含皇城逐门牌检查、漏缝、旋转建筑、双室交换、负压进气、门槛两侧汽化、弹体破窗、预算与穿插回归。 |
+| `npm run build` | TypeScript、Vite 通过。3 个 JS 分块超过 500 kB，构建目录仅含仪器 GLB。补充最后两项物理测试后又单独通过 `npm run typecheck`。 |
+| `node tools/measure-air.mjs` | [四组通风和三组复燃](AIR.md)通过。18.18624 m³ 小屋打穿墙板，1 秒内表压从 1,433.88 Pa 降至 2.00 Pa。加强试件缺氧熄火，开口后 26 步复燃。 |
+| `node tools/measure-fluids.mjs` | [下坡闭阀](FLUIDS.md)第 40 步接触热源，第 52 步产汽，第 155 步破裂。开阀对照未破裂。三种调压路线均达标。 |
+| 离线 Chrome | 最终构建分两批共 13 项专项测试通过，覆盖通风复燃、汽坊排险、皇城进出和门窗、伊蕾娜换装、融水与蒸汽、弹道、材料、工坊可访问性、蒸汽调压、冰库救火、工坊往返、窄屏键鼠、配装保存与留阵限制。 |
+| 本机 KKS | [脸部和材质](KKS.md)采用现有 4 月 16 日导出。基础服装 [540 帧碰撞实测](CLOTH.md)中受检发束与衣物、身体的相交帧数为零。裙自身 18 帧抽测峰值由 2,967 降到 1,731 对，原始未驱动网格有 2,879 对。新增装备未单独跑全轨迹。 |
+
+回归中曾出现承天殿柱子参与气体切分，导致进入时超过单元上限。现已将室内陈设与围护结构分开。重新构建后，皇城室内生成测试和进殿、登阶、开关南门、返回的浏览器测试均通过。
+
+执行以下命令可在本机模型就绪后复测。离线测试夹具只对名单中的本机模型请求返回对应文件。截图包含私人角色时只放入 Git 忽略的 `.local/`。
+
+```powershell
+npm run build
+$env:ARCANUM_OFFLINE = '1'
+$env:ARCANUM_KKS = '1'
+$env:ARCANUM_CAPTURE = '1'
+$output = '.local/air-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
+npm run test:e2e -- --output=$output --workers=2 --grep '通风复燃|物理装配从隔离实测|工坊常用操作|材料实验|汽坊排险|皇城坊图可引路|伊蕾娜主角|融水与蒸汽|蒸汽调压|冰库救火|配装可预览|鼠标环视与缩放|工坊往返可带上'
+```
+
+此前的实验见[淬冷热应力](STRESS.md)、[蒸汽调压](STEAM.md)、[材料物理与验收](MATERIALS.md)和[第一轮物理重构](PHYSICS_REVIEW.md#本轮验收)。
+
+## 2026 年 12 月 22 日复测
+
+| 检查 | 实测结果 |
+| --- | --- |
+| `npm test -- --maxWorkers=4` | 50 个文件，596 项通过。含升压、开阀闪蒸、氧气预算、热冲击、水量与能量收支、骨骼和换装回归。 |
+| `npm run build` | TypeScript 与 Vite 构建通过。三个压缩前的 JS 分块超过 500 kB。生产目录只有仪器模型，未带入 KKS 私人模型。 |
+| `node tools/measure-fluids.mjs` | 对照坡向、热源与阀门。闭阀下坡第 136 步破裂。三种调压方案均达标，得分分别为 789、746、795。 |
+| 离线 Chrome | 常规套件在新增水汽时间轴用例与最后一轮改动前通过 47 项。最终构建复测以下 7 项，全部通过。 |
+| 伊蕾娜本机测试 | 用本机模型实测换装、移动施法、蒸汽调压和冰库救火。动作检查的范围和限制见 [KKS 记录](KKS.md)。 |
+
+以下 PowerShell 命令用于复测最终构建。先执行 `npm run build`，并确认 [KKS 本机模型](KKS.md) 中的三份 GLB 已就绪。测试只拦截本机构建文件和指定模型的请求，浏览器离线运行。复测会新建独立输出目录。
+
+```powershell
+$env:ARCANUM_OFFLINE = '1'
+$env:ARCANUM_KKS = '1'
+$env:ARCANUM_CAPTURE = '1'
+$output = '.local/elaina-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
+npm run test:e2e -- --output=$output --workers=2 --grep '融水与蒸汽|材料实验|蒸汽调压|冰库救火|伊蕾娜主角|配装可预览|工坊常用操作'
+```
+
+## 先前版本记录
+
 2026 年 12 月 13 日在 Windows 11 上执行。环境为 Node.js 24.11.1、npm 11.6.2、Chrome 158.0.8127.109 和 Playwright 1.66.0。浏览器检查允许使用 SwiftShader 软件光栅化。
 
 ## 可复现检查

@@ -114,7 +114,7 @@ export function createEffects(scene: T.Scene, low: boolean, lighting: Lighting) 
     let pending = frame.effects.length
     let budget = Math.max(pending, low ? 640 : 1250)
     const density = Math.min(1, Math.sqrt(12 / Math.max(1, frame.effects.length)))
-    for (const { type, position, color, strength, radius } of frame.effects) {
+    for (const { type, position, color, strength, radius, surfaceNormal } of frame.effects) {
       pending--
       if (strength <= 0) continue
       const q = strength
@@ -137,18 +137,24 @@ export function createEffects(scene: T.Scene, low: boolean, lighting: Lighting) 
         }
       } else if (type === 'summon' || type === 'destroy') {
         const start = type === 'summon'
+        // A 45 mm packet already has a luminous trail and a contact flash.
+        // Avoid five extra overlapping rings at the staff and at impact.
+        if (q < .1) continue
         n = Math.ceil((start ? 12 : 24) * density)
         speed = (start ? 1.24 : 2.65) + q
         gravity = start ? -.66 : .38
         pulse(position, rgb, now, .55, (start ? .57 : .91) * density, .94 + q, .43 + q * 2.94)
       } else if (type === 'explosion') {
         const reach = radius ?? 0
-        n = reducedMotion?.matches ? 0 : Math.ceil((26 + 10 * reach) * density * (low ? .5 : 1))
+        const gain = surfaceNormal ? Math.min(1, Math.sqrt(q / 128)) : 1
+        n = reducedMotion?.matches ? 0 : Math.ceil((26 + 10 * reach) * density * (low ? .5 : 1) * gain)
         speed = reach * 1.4
         ttl = 1.1
         size = .21
-        pulse(position, rgb, now, .96, 1.14 * density, .85 + .44 * reach, reach / .87).explosion = true
-      } else {
+        const wave = pulse(position, rgb, now, .96, 1.14 * density * gain, .85 + .44 * reach, reach / .87)
+        wave.explosion = true
+        if (surfaceNormal) wave.rotation.setFromUnitVectors(NORMAL, direction.copy(surfaceNormal).normalize())
+      } else if (type === 'impact' || type === 'impulse') {
         const weight = Math.min(1.65, .32 * Math.sqrt(q))
         n = Math.ceil(weight * 22 * density)
         speed = 1.4 + weight * 3.4

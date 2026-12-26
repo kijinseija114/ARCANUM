@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, type ButtonHTMLAttributes, type ReactNode } from 'react'
+import { useLayoutEffect, useId, useRef, type ButtonHTMLAttributes, type ReactNode } from 'react'
 import { X, type LucideIcon } from 'lucide-react'
 
 export const digits = (n: number, places = 4) => String(n).padStart(places, '0')
@@ -32,21 +32,21 @@ export function IconButton({ icon: Icon, label, size = 17, shortcut, className =
   </button>
 }
 
-export function Modal({ title, icon: Icon, onClose, children, className = '' }: {
-  title: string; icon: LucideIcon; onClose(): void; children: ReactNode; className?: string
+export function Modal({ title, icon: Icon, onClose, onDismiss, tools, children, className = '' }: {
+  title: string; icon: LucideIcon; onClose(): void; onDismiss?(): void; tools?: ReactNode; children: ReactNode; className?: string
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const id = useId()
-  useEffect(() => {
+  useLayoutEffect(() => {
     const d = dialog.current!
     d.showModal()
     return () => d.close()
   }, [])
   return <dialog className={'modal ' + className} ref={dialog} aria-labelledby={id}
-    onCancel={event => { event.preventDefault(); onClose() }}
+    onCancel={event => { event.preventDefault(); (onDismiss ?? onClose)() }}
     onClick={event => { if (event.target === dialog.current) onClose() }}>
     <div className="modal-inner">
-      <header><h2 id={id}><Icon size={21}/>{title}</h2><IconButton icon={X} label="关闭" onClick={onClose}/></header>
+      <header><h2 id={id}><Icon size={21}/>{title}</h2>{tools}<IconButton icon={X} label="关闭" onClick={onClose}/></header>
       {children}
     </div>
   </dialog>

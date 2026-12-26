@@ -1,16 +1,21 @@
+import { exposureAt } from './exposure'
+import { commonsHeight } from './commons'
+import { deliverTouch, touchSpell, type TouchBook, type TouchCast, type TouchIntent, type Delivery } from './touchSpells'
 import { vec3, type Color, type EntityHandle, type SceneBody, type Vec3, type VirtualMachine, type WorldFrame } from '../contracts'
 import { createVM } from '../vm'
 import type { FieldWorld } from '../world/field'
+import { ICE_FRICTION, iceSupport } from '../world/frost'
 import type { MagePose } from './avatar'
 import { Character } from './character'
 import { charge, defaultLoadout, derive, GROUND_TICKS, type Loadout, spellError, STAFF_TICKS } from './equipment'
 import { captureInscription, tintOf, type Inscription, type WorkBinding } from './grimoire'
 import { CommissionRun, type CommissionOptions, type Interruption } from './commissionRun'
 import { isGlimmer } from './objectives/glimmer'
+import { riverHeight } from './objectives/river'
 import type { Pose } from './regions/doors'
 import { Journey, type CastReading } from './journey'
 import type { FieldSeal } from './magic'
-import { horizontal, sight, siteError, spawnTraveller, STEP, still, villageTerrain, type WalkInput } from './motion'
+import { horizontal, panelTerrain, pushTraveller, sight, siteError, spawnTraveller, STEP, still, villageTerrain, type Terrain, type WalkInput } from './motion'
 
 export const CAPACITY = derive(defaultLoadout).maxMana
 const RESUME = 108
@@ -20,13 +25,14 @@ export const MAX_PER_MODE = 3
 export interface Presentation {
   equip?(loadout: Loadout): void
   pose(state: MagePose): Vec3
-  release(origin: Vec3, aim: Vec3, ground: boolean, tint: Color): void
+  release(origin: Vec3, aim: Vec3, ground: boolean, tint: Color, touchTime?:number): void
   tick(frame: WorldFrame): void
   reset(): void
 }
 export interface Aim {
   point: Vec3
   propId?: number
+  touch?: TouchCast
 }
 
 interface Gesture {
@@ -54,6 +60,7 @@ interface InscribedSpell {
   origin: Vec3
   aim: Vec3
   target?: EntityHandle
+  delivery?: Delivery
 }
 
 interface Cast extends CastReading {
@@ -67,43 +74,74 @@ interface Cast extends CastReading {
 
 export const numberText = (n: number) => n.toLocaleString('en-US')
 export const aimProp = (prop: SceneBody): Aim => ({ point: prop.position, propId: prop.handle.id })
+// Splitting a summon leaves its fragments under the original cast's control.
+// Debris from permanent scenery has no castId and remains a valid target.
+export const canTarget = (prop: SceneBody) => prop.role !== 'summoned' && prop.castId === undefined
 
 // Motion, spell release, VM ticks, collision results and challenge scoring
 // advance on the same 60 Hz clock, independent of the WebGL refresh rate.
 export class Expedition {
   readonly actor = spawnTraveller()
   readonly journey: Journey
+  private readonly originalArea: Terrain
+  area: Terrain
   private readonly commission?: CommissionRun
   get attemptId() { return this.commission?.attemptId }
   get outcome() { return this.commission?.outcome }
   slot: number
   private readonly character: Character
+  deflected?:{point:Vec3;until:number}
+  private miss(point:Vec3) {
+    this.deflected={point,until:this.tick+23}
+  }
+  private readonly netImpulse = vec3(0, 0, 0)
+  exposure={heat:0,breath:0}
   spent = 0
   lastCost = 0
   lastTitle = ''
   gesture?: Gesture
   private queued?: Omit<Gesture, 'age' | 'duration'>
-  notice?: { message: string; until: number; injury?: boolean }
+  notice?: { message: string; until: number; injury?: boolean; reading?:boolean }
   private recharge = 0
   private nextId = 1
   private lastId = 0
   private casts: Cast[] = []
   private laid: InscribedSpell[] = []
   private ignition = false
+  readonly commons:boolean
 
   constructor(readonly world: FieldWorld, chapter: number, readonly book: readonly Inscription[],
     private view: Presentation, slot?: number, loadout: Loadout = defaultLoadout,
-    readonly area = villageTerrain, continuing?: Expedition, options?: CommissionOptions & { arrival?: Pose }) {
+    area = villageTerrain, continuing?: Expedition, options?: CommissionOptions & { arrival?: Pose }) {
     if (options?.arrival) {
       const { x,z,yaw } = options.arrival
       this.actor.position = vec3(x,area.height(x,z),z)
       this.actor.yaw = yaw
     }
     this.journey = new Journey(chapter, options?.destination)
+    this.commons = area === villageTerrain && this.journey.chapter.id === 'free' && !!world.frame.vessels?.length
+    if(this.commons) area={...area,height:commonsHeight}
+    if(this.journey.river) area={...area,height:riverHeight}
+    this.originalArea = this.area = area
+    this.updatePanels(world.frame)
     if (isGlimmer(this.journey.destination)) this.commission = new CommissionRun(this.journey.destination, options?.record)
     this.character = continuing?.character ?? new Character(loadout)
+    const character = this.character
     world.attachCharacter({
+      get massKg() { return character.massKg },
+      velocity: () => {
+        // Include impulses already received during this same Rapier step.
+        const { drift, moveX, moveZ } = this.actor
+        return drift ? vec3(drift.gaitX + drift.x, drift.y, drift.gaitZ + drift.z) : vec3(moveX, 0, moveZ)
+      },
+      impulse: impulse => {
+        pushTraveller(this.actor, impulse, character.massKg)
+        this.netImpulse.x += impulse.x
+        this.netImpulse.y += impulse.y
+        this.netImpulse.z += impulse.z
+      },
       feet: () => this.actor.position,
+      footfall:()=>({yaw:this.actor.yaw,impactSpeed:this.actor.landingSpeed}),
       hurt: (direct, blast) => this.character.hurtMagic(direct, blast),
     })
     if (continuing) this.recharge = continuing.recharge
@@ -115,6 +153,31 @@ export class Expedition {
   }
 
   get frame() { return this.world.frame }
+  private updatePanels(frame: WorldFrame) {
+    const baths=frame.basins
+    if (!baths?.length) {
+      if ((this.journey.airplay || this.journey.smoke) && frame.panels) this.area = panelTerrain(this.originalArea, frame.panels)
+      return
+    }
+    const base=this.originalArea
+    const walkable=(x:number,z:number)=>{
+      let floor=base.height(x,z)
+      for (const b of baths) {
+        const h=iceSupport(b.cells,b.dx,x,z,b.nx)
+        if(h!==undefined) floor=Math.max(h,floor)
+      }
+      return floor
+    }
+    // A low curb can be stepped over. The hardware of the elevated
+    // test stand and tall tank sides remain solid.
+    const panels=(frame.panels??[]).filter(w=>w.center.y+w.half.y-base.height(w.center.x,w.center.z)>.22)
+    // Match the contact pair used by Rapier (ice and a standard sole).
+    const traction=this.journey.chapter.id==='free' ? (x:number,z:number)=>
+      walkable(x,z)>base.height(x,z)+1e-5 ? (ICE_FRICTION+.5)/2 : undefined : undefined
+    this.area={...panelTerrain(base,panels),height:walkable,traction}
+    const {x,y,z}=this.actor.position
+    if (y>walkable(x,z)+.025 && !this.actor.drift) pushTraveller(this.actor,vec3(0,0,0),1)
+  }
   get mana() { return this.character.mana }
   get health() { return this.character.health }
   get stamina() { return this.character.stamina }
@@ -140,6 +203,7 @@ export class Expedition {
   get elapsed() { return this.tick * STEP }
   get spell() { return this.book[this.slot] }
   get active(): readonly CastReading[] { return this.casts }
+  get watching() { return this.casts.map(c=>c.spell) }
   get prepared(): readonly InscribedSpell[] { return this.laid }
   get reserved() {
     return this.casts.reduce((sum, c) => sum + c.remaining, 0) +
@@ -160,8 +224,8 @@ export class Expedition {
     return list
   }
 
-  inform(message: string, seconds = 2.3, injury = false) {
-    this.notice = { message, until: this.tick + Math.round(seconds * 60), injury }
+  inform(message: string, seconds = 2.3, injury = false, reading = false) {
+    this.notice = { message, until: this.tick + Math.round(seconds * 60), injury, reading }
   }
 
   select(slot: number) {
@@ -207,14 +271,17 @@ export class Expedition {
       }
       return { point: p }
     }
+    if (this.journey.airplay && this.spell.aimPanel === 'wall') {
+      return { point: this.journey.airplay.target(true) }
+    }
     const candidates = this.journey.landmarks(this.frame).filter(m => m.primary && m.kind !== 'gate' &&
-      (!m.mode || m.mode === 'staff') && this.inView(m.position))
+      (!m.mode || m.mode === 'staff') && (!m.prop || canTarget(m.prop)) && this.inView(m.position))
       .sort((a, b) => score(a.position) - score(b.position))
     if (candidates.length) {
       const best = candidates[0]
       return best.prop ? aimProp(best.prop) : { point: best.position }
     }
-    const visible = this.frame.bodies.filter(b => b.role !== 'summoned' && this.inView(b.position)
+    const visible = this.frame.bodies.filter(b => canTarget(b) && this.inView(b.position)
       && (b.position.x - p.x) * dx + (b.position.z - p.z) * dz > horizontal(p, b.position) * .55)
       .sort((a, b) => score(a.position) - score(b.position))
     if (visible.length) return aimProp(visible[0])
@@ -232,6 +299,19 @@ export class Expedition {
     }
   }
 
+  touch(book:TouchBook,input:TouchIntent) {
+    if(this.journey.chapter.id!=='free') return false
+    const budget=Math.min(this.stats.castLimit,Math.floor(this.available*100/this.stats.manaRate))
+    this.deflected=undefined
+    const chosen=touchSpell(book,this.frame,input,budget)
+    if(!chosen) return false
+    if(chosen.touch.action==='Swing' && this.world.canSwing?.(chosen.point)===false) {
+      this.miss(chosen.point)
+      return false
+    }
+    return this.cast(false,{point:chosen.point,touch:chosen.touch},false,chosen.spell)
+  }
+
   cast(ground: boolean, at: Aim, hold = false, spell = this.spell) {
     hold = hold && ground
     if (!spell.program) return false
@@ -245,7 +325,7 @@ export class Expedition {
       if (!this.queued && (ground !== this.gesture.ground || horizontal(at.point, this.gesture.at.point) > 1 ||
         this.gesture.age / this.gesture.duration > .67)) {
         this.queued = { spell, at, ground, hold }
-        this.inform('下一式 · ' + spell.title, .65)
+        if(!at.touch) this.inform('下一式 · ' + spell.title, .65)
         return true
       }
       this.inform('正在施法，请稍候。', .46)
@@ -276,8 +356,22 @@ export class Expedition {
 
   private release(g: Gesture, tip: Vec3) {
     const p = g.at.point
+    if(g.at.touch) {
+      const delivery=deliverTouch(this.frame,g.at.touch,this.actor.position,tip,this.stats.reach,this.area,
+        (from,to)=>this.world.canTouch?.(from,to)??true)
+      if(!delivery || this.castError(false,delivery.aim,g.spell) ||
+        g.at.touch.action==='Swing' && this.world.canSwing?.(delivery.aim)===false ||
+        g.at.touch.ref.kind==='panel' && this.world.canTouch && !this.world.canTouch(tip,delivery.aim,true)) return this.miss(p)
+      if(g.at.touch.action==='Vent' && this.world.canVent?.(delivery.aim)===false) return this.miss(p)
+      if(g.at.touch.action==='Tilt' && delivery.impulse && this.world.planTip) {
+        delivery.impulse=this.world.planTip(delivery.aim,delivery.impulse,g.at.touch.strength)
+        if(!delivery.impulse) return this.miss(p)
+      }
+      this.begin({id:this.nextId++,origin:tip,aim:delivery.aim,target:delivery.target,spell:g.spell,delivery},false)
+      return
+    }
     const origin = g.ground ? vec3(p.x, this.area.height(p.x, p.z) + .12, p.z) : tip
-    const targets = this.frame.bodies.filter(b => b.role !== 'summoned')
+    const targets = this.frame.bodies.filter(canTarget)
       .sort((a, b) => horizontal(p, a.position) - horizontal(p, b.position))
     const locked = g.ground ? undefined : targets.find(b => b.handle.id === g.at.propId)
     const error = this.castError(g.ground, locked?.position ?? p, g.spell)
@@ -291,7 +385,7 @@ export class Expedition {
     // A short lead for the wind lanterns. The VM still fires a physical
     // projectile, which can miss or hit an obstruction along the way.
     if (locked?.role === 'moving' && !g.ground) {
-      const lead = Math.min(.65, horizontal(origin, aim) / 18.5)
+      const lead = Math.min(.65, horizontal(origin, aim) / 30)
       aim = vec3(aim.x + locked.velocity.x * lead, aim.y, aim.z + locked.velocity.z * lead)
     }
     const imprint = { id: this.nextId++, origin, aim, target: subject?.handle,
@@ -314,8 +408,18 @@ export class Expedition {
     return true
   }
 
-  private begin({ id, spell, origin, aim, target, work }: InscribedSpell, ground: boolean) {
-    const host = this.world.openCast({ id, origin, aim, ground, caster: () => this.actor.position })
+  private begin({ id, spell, origin, aim, target, work, delivery }: InscribedSpell, ground: boolean) {
+    // A ground-supported torque is anchored below the hand, never under
+    // the distant target. It cannot bypass a wall by moving the origin.
+    const feet=this.actor.position
+    const source=delivery?.anchor ? vec3(feet.x,feet.y+.12,feet.z) : origin
+    if(delivery?.anchor && this.world.canTouch && !this.world.canTouch(source,aim)) return this.miss(aim)
+    const host = this.world.openCast({ id, origin:source, aim, ground:ground || !!delivery?.anchor,
+      stroke:delivery?.stroke,strokeImpulse:delivery?.impulse,caster: () => this.actor.position })
+    if(delivery) {
+      try { delivery.check?.(host) }
+      catch { host.clearCast(); return this.miss(aim) }
+    }
     const vm = createVM(spell.program!.code, host)
     vm.start(target)
     this.casts.push({
@@ -326,7 +430,7 @@ export class Expedition {
     this.lastTitle = spell.title
     this.lastCost = 0
     this.recharge = RESUME
-    this.view.release(origin, aim, ground, tintOf(spell.tint))
+    this.view.release(origin, aim, ground, tintOf(spell.tint),delivery?this.elapsed:undefined)
   }
 
   step(input: WalkInput = still, yaw = 0) {
@@ -366,6 +470,17 @@ export class Expedition {
       }
     }
     const frame = this.world.step()
+    this.updatePanels(frame)
+    if(this.journey.chapter.id==='free') {
+      this.exposure=exposureAt(frame,this.actor.position,(a,b)=>this.world.canTouch?.(a,b)??true)
+      this.character.expose(this.exposure)
+    }
+    const impulse = this.netImpulse
+    const magnitude = Math.hypot(impulse.x, impulse.y, impulse.z)
+    if (magnitude >= 2 && !this.notice && !g?.at.touch) {
+      this.inform(`净冲量 ${magnitude.toFixed(1)} N·s · Δv ${(magnitude / this.character.massKg).toFixed(2)} m/s`, 1.2, false, true)
+    }
+    impulse.x = impulse.y = impulse.z = 0
     const message = this.journey.observe(frame, this.actor.position, this.casts, this.spent)
     if (this.commission) this.commission.observe(this.journey.glimmer!, this.casts)
     if (message) this.inform(message)
@@ -399,6 +514,11 @@ export class Expedition {
     this.queued = undefined
     this.view.reset()
     this.updatePose(0)
+  }
+
+  suspend(reason:Interruption = 'leave') {
+    this.dispel(reason)
+    this.world.detachCharacter?.()
   }
 
   dispose(reason: Interruption = 'leave') {

@@ -1,3 +1,5 @@
+import { vec3 } from '../contracts/values'
+
 // One day takes 12 minutes of active play at the field's 60 Hz step.
 // UTC day numbers keep calendar arithmetic independent of clock changes and DST.
 export const TICKS_PER_MINUTE = 30
@@ -12,6 +14,21 @@ export type Season = keyof typeof seasons
 export type Weather = keyof typeof weatherNames
 export const weathers = Object.keys(weatherNames) as Weather[]
 export type WeatherOdds = Record<Season, Record<Weather, number>>
+// Horizontal air velocity in m/s. Preserve the characteristic speeds,
+// but let the wind turn as the weather front passes. +Z points south.
+const winds: Record<Weather, [number, number]> = {
+  clear: [.55, .18], cloudy: [-.35, -1.08], fog: [.02, -.08], rain: [1.52, .47], snow: [-.36, .13],
+}
+
+export function windText({x,z}:{x:number;z:number}) {
+  const speed=Math.hypot(x,z)
+  if(speed<.01)return '静风'
+  const east=x>=0?'东':'西',south=z>=0?'南':'北'
+  const angle=Math.round(Math.atan2(Math.abs(z),Math.abs(x))*180/Math.PI)
+  const direction=angle===0?east:angle===90?south:angle===45?east+south:
+    angle<45?east+'偏'+south+' '+angle+'°':south+'偏'+east+' '+(90-angle)+'°'
+  return '风吹向'+direction+' · '+speed.toFixed(2)+' m/s'
+}
 export const chances: WeatherOdds = {
   spring: { clear: 30, cloudy: 24, rain: 34, fog: 12, snow: 0 },
   summer: { clear: 52, cloudy: 20, rain: 25, fog: 3, snow: 0 },
@@ -90,7 +107,7 @@ export class VillageClock {
     }
   }
 
-  read() {
+  read(climate = this.climate) {
     const total = this.ticks / TICKS_PER_MINUTE, minute = total % DAY
     const date = calendarDay(Math.floor(total / DAY))
     const angle = (minute - 720) * Math.PI / 720
@@ -101,17 +118,19 @@ export class VillageClock {
       z: Math.sin(latitude) * across - Math.cos(latitude) * north,
     }
     const slot = Math.floor(total / SLOT)
-    const weather = weatherAt(slot, this.seed, this.climate), next = weatherAt(slot + 1, this.seed, this.climate)
+    const weather = weatherAt(slot, this.seed, climate), next = weatherAt(slot + 1, this.seed, climate)
     // Cross-fade for five game minutes on each side of a weather change.
     const age = total % SLOT
-    const from = age < 5 ? weatherAt(slot - 1, this.seed, this.climate) : weather
+    const from = age < 5 ? weatherAt(slot - 1, this.seed, climate) : weather
     const to = age > SLOT - 5 ? next : weather
     const t = age < 5 ? (age + 5) / 10 : Math.max(0, (age - SLOT + 5) / 10)
     const blend = t * t * (3 - 2 * t)
     const intensity = (kind: Weather) => Number(from === kind) * (1 - blend) + Number(to === kind) * blend
     const rain = intensity('rain'), snow = intensity('snow'), fog = intensity('fog')
     const cloud = intensity('cloudy') * .59 + rain * .94 + snow * .83 + fog * .65
-    return { ...date, minute, sun, weather, odds: this.climate[date.season], next, nextSlot: (slot + 1) * SLOT, rain, snow, fog, cloud }
+    const [ax, az] = winds[from], [bx, bz] = winds[to]
+    const wind = vec3(ax + (bx - ax) * blend, 0, az + (bz - az) * blend)
+    return { ...date, minute, sun, weather, odds: climate[date.season], next, nextSlot: (slot + 1) * SLOT, rain, snow, fog, cloud, wind }
   }
 }
 

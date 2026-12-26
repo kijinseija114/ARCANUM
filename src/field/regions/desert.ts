@@ -1,3 +1,4 @@
+import {oasisRadius} from './shore'
 import { tint, type Masonry, type Point } from '../village/geometry'
 import { dice, tau } from '../village/paint'
 import { groundHeight } from './height'
@@ -157,38 +158,20 @@ function palm(m: Masonry, x: number, z: number, h: number, yaw: number, index: n
 function oasis(m: Masonry) {
   m.frame(-9, 0, -9)
   const rand = dice(773)
-  // The terrain has a corresponding level bed. A shallow, walkable sheet
-  // of water, a narrow glint at the strand and a band of wet sand.
-  const n = m.low ? 48 : 88
+  // All visible water is the live shore grid. The reeds and sandstone
+  // follow the same radial profile as the terrain.
   const shore = (t: number, r: number, h: number): Point => {
-    const s = r * (.93 + .06 * Math.cos(t * 3) + .04 * Math.sin(t * 7))
+    const s=r*oasisRadius(t)
     return [5 * Math.sin(t) * s, h, 3.6 * Math.cos(t) * s]
-  }
-  const levels = [
-    [.38, .067, 0x106d97], [.68, .068, 0x06adb5], [.87, .069, 0x39ddcd],
-    [.97, .072, 0xa2f7d5], [.98, .073, 0xf3ffd3], [1.04, .075, 0xdca056], [1.11, -.02, 0xffd976],
-  ]
-  let last: Point[] = []
-  levels.forEach(([r, h, col], i) => {
-    const section = ring(n, t => shore(t, r, h))
-    if (i === 0) cap(m, section, [0, h, 0], col, false)
-    else band(m, last, section, levels[i - 1][2], col, false)
-    last = section
-  })
-  for (let i = 0; i < 94; i++) {
-    const [u, y, v] = shore(rand() * tau, .88 * Math.sqrt(rand()), .086)
-    const size = .041 + rand() * .21
-    m.quad([u - size, y, v], [u, y, v - .05], [u + size * 1.2, y, v - .082],
-      [u, y, v + .013], i % 3 ? 0x70ecd9 : 0xfffee7)
   }
   for (let i = 0; i < 92; i++) {
     const t = tau * i / 92, [u, , v] = shore(t, .94 + rand() * .15, 0)
     const height = .32 + .47 * rand()
     if (Math.cos(t - .82) > .68) continue
     if (i % 7 === 0) {
-      boulder(m, [u, 0, v], [.72, height, .57], sandstone, i + 518)
+      boulder(m, [u, soil(u-9,v-9), v], [.72, height, .57], sandstone, i + 518)
     } else {
-      tuft(m, rand, [u, 0, v], height, 0x296444, i % 3 ? 0xb3e250 : 0xe7d957, 10)
+      tuft(m, rand, [u, soil(u-9,v-9), v], height, 0x296444, i % 3 ? 0xb3e250 : 0xe7d957, 10)
     }
   }
 }

@@ -61,11 +61,13 @@ function checkField(spell: Spell, ground: boolean, { frames, spent, ticks }: Ret
   switch (spell.name) {
     case 'Starflare': {
       const target = frames[0].bodies.find(b => b.role === 'fixed')!
-      const star = stars(frames[0]).find(b => b.shape === 'Light')!
+      const star = stars(frames[0]).find(b => b.shape === 'Plasma' && b.charge === 64)!
+      expect(star.massKg).toBe(.008)
+      expect(star.thermalJ).toBeLessThan(1024)
       const v = star.velocity
       expect(target.size).toBeCloseTo(0.65)
-      expect(Math.hypot(v.x, v.y, v.z)).toBeGreaterThan(15)
-      expect(Math.hypot(v.x, v.y, v.z)).toBeLessThan(20)
+      expect(Math.hypot(v.x, v.y, v.z)).toBeGreaterThan(40)
+      expect(Math.hypot(v.x, v.y, v.z)).toBeLessThan(45)
       if (!ground) {
         const origin = frames[0].effects.find(e => e.type === 'summon')!.position
         expect(horizontal(origin, wand)).toBeLessThan(1e-5)
@@ -76,7 +78,8 @@ function checkField(spell: Spell, ground: boolean, { frames, spent, ticks }: Ret
       expect(hit).toBeGreaterThan(0)
       expect(frames[hit + 1].effects.some(e => e.type === 'particles')).toBe(true)
       expect(peak).toBe(5)
-      expect(ticks).toBeGreaterThanOrEqual(100)
+      expect(ticks).toBeGreaterThan(hit)
+      expect(frames[hit].magic?.physics?.deliveredJ).toBeGreaterThan(0)
       expect(ticks).toBeLessThanOrEqual(125)
       break
     }

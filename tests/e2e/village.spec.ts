@@ -1,5 +1,5 @@
 import AxeBuilder from '@axe-core/playwright'
-import { test, expect, type Page } from '@playwright/test'
+import { isolate, test, expect, type Page } from './fixture'
 
 const errors = new WeakMap<Page, string[]>()
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
@@ -32,10 +32,65 @@ async function direct(page: Page) {
   await ready(page)
   await expect(page.locator('.monaco-editor')).toHaveCount(0)
 }
+async function localLead(page: Page) {
+  if (process.env.ARCANUM_OFFLINE !== '1' || process.env.ARCANUM_KKS !== '1') return direct(page)
+  page.on('console', msg => { if (msg.type() === 'warning' && /KKS/.test(msg.text())) errors.get(page)!.push(msg.text()) })
+  const skin = page.waitForResponse(r => /\/\.local\/kks-(?:look|elaina)\/avatar\.glb$/.test(r.url()) && r.ok())
+  await page.goto('/?avatar=kks#village')
+  await ready(page)
+  await skin
+  await key(page, 'i')
+  await button(page, '更换外观').click()
+  await expect(button(page, '伊蕾娜')).toHaveAttribute('aria-pressed', 'true', { timeout: 15000 })
+  await key(page, 'Escape')
+}
+
+if (process.env.ARCANUM_KKS === '1' && process.env.ARCANUM_OFFLINE === '1') {
+  test('伊蕾娜主角能切换本机衣装、返回原角色并穿戴巫师帽', async ({ page }) => {
+    test.setTimeout(90000)
+    await localLead(page)
+    await key(page, 'i')
+    await button(page, '更换外观').click()
+    for (const name of ['JK01 训练装', 'JK01 水手服', '观星师', '伊蕾娜']) {
+      const option = button(page, name)
+      await option.click()
+      await expect(option).toHaveAttribute('aria-pressed', 'true', { timeout: 15000 })
+    }
+    for (const camera of ['面部', '背面', '全身', '半身']) {
+      await button(page, camera).click()
+      await expect(button(page, camera)).toHaveAttribute('aria-pressed', 'true')
+      if (camera === '面部' && process.env.ARCANUM_CAPTURE) await page.screenshot({ path: test.info().outputPath('elaina-face.png') })
+    }
+    await button(page, '穿戴装备').click()
+    await button(page, '板甲').click()
+    await button(page, '翼盔').click()
+    await expect(page.getByLabel('伊蕾娜预览')).toBeVisible()
+    if (process.env.ARCANUM_CAPTURE) await page.screenshot({ path: test.info().outputPath('elaina-plate.png') })
+    await button(page, '长袍').click()
+    await button(page, '巫师帽').click()
+    await expect(page.getByLabel('伊蕾娜预览')).toBeVisible()
+    if (process.env.ARCANUM_CAPTURE) await page.screenshot({ path: test.info().outputPath('elaina-outfit.png') })
+    await button(page, '应用配装').click()
+    await expect(page.locator('.v-world')).toBeFocused()
+    await page.keyboard.down('w')
+    try {
+      await waitNumber(page, 'tick', Number(await hud(page).getAttribute('data-tick')) + 25)
+      await key(page, 'Space')
+      await waitNumber(page, 'tick', Number(await hud(page).getAttribute('data-tick')) + 14)
+      if (process.env.ARCANUM_CAPTURE) await page.screenshot({ path: test.info().outputPath('elaina-cast.png') })
+    } finally { await page.keyboard.up('w') }
+  })
+}
 async function chapter(page: Page, title: string, id: string) {
-  await key(page, 'm')
+  await key(page, 'j')
   await page.getByTitle('进入' + title, { exact: true }).click()
   await expect(hud(page)).toHaveAttribute('data-chapter', id)
+}
+async function freeHandAndBelt(page: Page) {
+  await expect(hud(page)).toHaveAttribute('data-hand', 'heat')
+  await expect(button(page, '引火')).toHaveAttribute('aria-pressed', 'true')
+  await key(page, '1')
+  await expect(button(page, '1 星芒')).toHaveAttribute('aria-pressed', 'true')
 }
 function waitNumber(page: Page, field: string, value: number, less = false) {
   return page.waitForFunction(({ field, value, less }) => {
@@ -43,6 +98,82 @@ function waitNumber(page: Page, field: string, value: number, less = false) {
     return less ? n <= value : n >= value
   }, { field, value, less }, { timeout: 14000 })
 }
+
+test('蒸汽调压能布阵控阀、挥杖产汽，稳压后可重试', async ({ page }) => {
+  await localLead(page)
+  await chapter(page, '蒸汽调压', 'steam')
+  await expect(button(page, '1 汽鸣')).toHaveAttribute('aria-pressed', 'true')
+  await expect(button(page, '2 旋阀')).toBeVisible()
+  await expect(goal(page)).toContainText('阀20%')
+  await key(page, 'e')
+  await key(page, 'e')
+  await expect(hud(page)).toHaveAttribute('data-valve', '0')
+  await expect(hud(page)).toHaveAttribute('data-circles', '0.00,-1.20')
+  for (let shot = 0; shot < 3; shot++) {
+    const tick = Number(await hud(page).getAttribute('data-tick'))
+    await key(page, 'Space')
+    await waitNumber(page, 'tick', tick + 55)
+  }
+  await waitNumber(page, 'pressure', 8000)
+  if (process.env.ARCANUM_CAPTURE) await page.screenshot({ path: test.info().outputPath(process.env.ARCANUM_KKS === '1' ? 'elaina-steam.png' : 'steam.png') })
+  const win = page.getByRole('button', { name: /稳压完成/ })
+  await expect(win).toBeVisible({ timeout: 20000 })
+  if (process.env.ARCANUM_CAPTURE && process.env.ARCANUM_KKS === '1') {
+    await page.screenshot({ path: test.info().outputPath('elaina-saved.png') })
+  }
+  await win.click()
+  await expect(goal(page)).toContainText('阀20%')
+  await expect(hud(page)).toHaveAttribute('data-complete', 'false')
+  await key(page, 'j')
+  await page.getByTitle('进入自由漫游', { exact: true }).click()
+  await freeHandAndBelt(page)
+})
+
+test('冰库救火的地阵压火与杖术移热能救下两箱，随后可重试', async ({ page }) => {
+  const kks = process.env.ARCANUM_OFFLINE === '1' && process.env.ARCANUM_KKS === '1'
+  await localLead(page)
+  await key(page, 'j')
+  await page.getByTitle('进入冰库救火', { exact: true }).click()
+  await expect(hud(page)).toHaveAttribute('data-chapter', 'firewatch')
+  await expect(button(page, '1 汲火')).toHaveAttribute('aria-pressed', 'true')
+  await expect(goal(page)).toContainText('火1')
+  if (process.env.ARCANUM_CAPTURE) await page.screenshot({ path: test.info().outputPath(kks ? 'kks-firewatch.png' : 'firewatch.png') })
+  await key(page, 'e')
+  await key(page, 'e')
+  await expect(goal(page)).toContainText('火0', { timeout: 15000 })
+  await expect(goal(page)).not.toContainText('冰100%')
+  const win = page.getByRole('button', { name: /保住两箱/ })
+  for (let shot = 0; shot < 5 && !await win.isVisible(); shot++) {
+    await key(page, 'Space')
+    await page.waitForTimeout(850)
+  }
+  await expect(win).toBeVisible({ timeout: 10000 })
+  if (kks && process.env.ARCANUM_CAPTURE) await page.screenshot({ path: test.info().outputPath('kks-saved.png') })
+  await win.click()
+  await expect(goal(page)).toContainText('火1')
+  await chapter(page, '自由漫游', 'free')
+  await freeHandAndBelt(page)
+})
+
+test('广场抢运能用牵星入库、重试，离开后恢复原法术栏', async ({ page }) => {
+  await direct(page)
+  await key(page, 'j')
+  await page.getByTitle('进入广场抢运', { exact: true }).click()
+  await expect(hud(page)).toHaveAttribute('data-chapter', 'salvage')
+  await expect(button(page, '1 牵星')).toHaveAttribute('aria-pressed', 'true')
+  await expect(goal(page)).toContainText('0/4')
+  await key(page, 'e')
+  await key(page, 'e')
+  await expect(hud(page)).toHaveAttribute('data-circles', '0.00,1.50')
+  await key(page, 'Space')
+  await expect(goal(page)).toContainText('1/4 · 1.0 kg', { timeout: 20000 })
+  if (process.env.ARCANUM_CAPTURE) await page.screenshot({ path: test.info().outputPath('salvage.png') })
+  await key(page, 'r')
+  await expect(goal(page)).toContainText('0/4')
+  await expect(hud(page)).toHaveAttribute('data-circles', '')
+  await chapter(page, '自由漫游', 'free')
+  await freeHandAndBelt(page)
+})
 
 test('历法跟随旅途，能预报降雪、暂停、跨季快进并在切关和刷新后延续', async ({ page }) => {
   await page.addInitScript(() => {
@@ -109,11 +240,12 @@ test('从村庄直接进入，鼠标点灯后用法杖完成第一关，风灯�
   }
   await expect(page.getByRole('button', { name: /下一关.*双生花庭/ })).toBeVisible()
   await key(page, 'm')
-  for (const name of ['点亮星灯', '踏风而行']) await expect(page.getByTitle('进入' + name)).toContainText('已完成')
+  await button(page, '星栖村关卡').click()
+  for (const name of ['点亮星灯', '踏风而行']) await expect(page.getByTitle('进入' + name)).toHaveAccessibleName(/已完成/)
   await page.reload()
   await ready(page)
-  await key(page, 'm')
-  await expect(page.getByTitle('进入踏风而行')).toContainText('已完成')
+  await key(page, 'j')
+  await expect(page.getByTitle('进入踏风而行')).toHaveAccessibleName(/已完成/)
 })
 
 test('布阵预览与取消、双阵驻留、角色移动、暂停冻结和清场', async ({ page }) => {
@@ -278,7 +410,7 @@ test('工坊往返可带上未保存源码、独立图与村庄示例，编译�
 })
 
 test('导入护甲试验法术，生命条和受伤提示随直击、范围爆炸和板甲减伤变化', async ({ page }) => {
-  await page.goto('/')
+  await page.goto('/#workshop')
   await page.getByTestId('phase').waitFor({ timeout: 30000 })
   await page.locator('input[type=file]').setInputFiles('docs/examples/WardTrial.arc')
   await expect(page.locator('.filename')).toContainText('WardTrial.arc')
@@ -324,8 +456,10 @@ test('鼠标环视与缩放不会误施法，操作菜单适配窄屏并支持�
   await expect(hud(page)).toBeHidden()
   await key(page, 'Escape')
   await expect(hud(page)).toBeVisible()
+  await key(page, 'Escape')
   await button(page, '开启音效').click()
   await button(page, '关闭音效').click()
+  await key(page, 'Escape')
   for (const [width, height] of [[1920,1080], [1024,768], [780,560], [390,844], [320,568], [640,360]]) {
     await page.setViewportSize({ width, height })
     await expect.poll(() => page.locator('.v-hud button:visible').evaluateAll(nodes => nodes.every(n => {
@@ -348,6 +482,7 @@ test('鼠标环视与缩放不会误施法，操作菜单适配窄屏并支持�
 
 test('触屏摇杆、点按法杖和双触点移动布阵', async ({ browser, baseURL }) => {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, baseURL })
+  await isolate(ctx)
   const page = await ctx.newPage()
   const issues = monitor(page)
   try {
@@ -490,7 +625,7 @@ test('首帧之前丢失图形连接时自动换画布，并保留进入村庄�
       },
     })
   })
-  await page.goto('/')
+  await page.goto('/#workshop')
   await page.getByTestId('phase').waitFor({ timeout: 30000 })
   await page.locator('input[type=file]').setInputFiles('docs/examples/LittleGuide.svg')
   await expect(page.locator('.filename')).toContainText('LittleGuide.asm')

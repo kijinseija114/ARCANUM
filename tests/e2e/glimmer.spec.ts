@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises'
-import { expect, test, type Locator, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from './fixture'
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
 const hud = (page: Page) => page.getByTestId('village-hud')
@@ -25,7 +25,7 @@ async function enter(page: Page, touch = false) {
   await page.goto('/#village')
   await expect(hud(page)).toHaveAttribute('data-chapter', 'lantern', { timeout: 45000 })
   if (touch) await quest(page).tap()
-  else await page.keyboard.press('m')
+  else await page.keyboard.press('j')
   await press(page.getByTitle('进入微光委托'), touch)
   return checkAttempt(page, 3)
 }

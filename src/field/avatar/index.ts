@@ -7,6 +7,8 @@ import { portrait } from './portrait'
 import { costume } from './costume'
 import { astrolabe } from './astrolabe'
 import { contactShadow, crystalGlow, illustration } from './shading'
+import type { KksSkin } from './kks'
+import { bindWardrobe } from './wardrobe'
 
 export interface MagePose {
   x: number
@@ -67,10 +69,11 @@ function articulation(g: Atelier) {
   return { reach, rotate, clearSleeve }
 }
 
-export function createAvatar(scene: T.Scene, low: boolean, light?: Daylight) {
+export function createAvatar(scene: T.Scene, low: boolean, light?: Daylight, renderer?: T.WebGLRenderer) {
   const g = new Atelier(low)
   const { hips, chest, cape, apron, train, tails, legs, arms } = costume(g)
   const { head, eyes, cascade, curl, pendant } = portrait(g, chest)
+  const staffStart = g.indexCount
   const { mount, dial, crystal } = astrolabe(g, arms[1].wrist)
   const { reach, rotate, clearSleeve } = articulation(g)
   const joint = g.joints
@@ -88,9 +91,13 @@ export function createAvatar(scene: T.Scene, low: boolean, light?: Daylight) {
   scene.add(root)
   let stride = 0, velocity = 0, turn = 0, lastYaw: number | undefined
   let lateral = 0, forward = 1
+  let outfit = defaultLoadout
+  let skin: KksSkin | undefined
 
   function equip(loadout: Loadout) {
-    if (!select(loadout)) return
+    outfit = loadout
+    skin?.equip(loadout)
+    if (!select(loadout, skin ? staffStart : 0)) return
     // Map the original cyan light into the stone's spectrum, including light
     // falling on the sleeves. White glints stay independent of the tint.
     if (loadout.core === 'amber') tint.value.set(0, 0, 1, 0, .54, 0, .42, 0, 0)
@@ -206,6 +213,7 @@ export function createAvatar(scene: T.Scene, low: boolean, light?: Daylight) {
     glow.position.copy(g.bind[crystal]).applyMatrix4(g.pose[crystal])
     glow.quaternion.setFromRotationMatrix(g.pose[crystal])
     root.localToWorld(tip.copy(glow.position))
+    skin?.update(t, surface, cast)
   }
 
   // The projected shadow reaches beyond the feet. Fit its half-metre grid
@@ -225,6 +233,8 @@ export function createAvatar(scene: T.Scene, low: boolean, light?: Daylight) {
   }
 
   function dispose() {
+    unbind()
+    skin?.dispose()
     root.removeFromParent()
     for (const part of [robe, glow, shadow]) {
       part.geometry.dispose()
@@ -233,5 +243,16 @@ export function createAvatar(scene: T.Scene, low: boolean, light?: Daylight) {
   }
   equip(defaultLoadout)
   update({ x: 0, z: 0, yaw: 0, speed: 0, dt: 0, elapsed: 0, cast: -1, ritual: false, moveX: 0, moveZ: 0 })
+  // Keep the current rig and its equipment until the new one is fully fitted.
+  const unbind = bindWardrobe(async (appearance, signal) => {
+    const next = appearance === 'native' ? undefined : await import('./kks').then(({ loadKks }) =>
+      loadKks(root, { joint, hips, chest, head, arms, legs, light, tip, flash, tint }, signal, appearance))
+    if (signal.aborted) return next?.dispose()
+    skin?.dispose()
+    skin = next
+    equip(outfit)
+  }, (canvas, draft, view, yaw) => {
+    if (renderer) skin?.preview(renderer, canvas, draft, view, yaw)
+  }, fabric => skin?.recolour(fabric), style => skin?.wear(style))
   return { update, tip, equip, fitShadow, dispose, setVisible(visible: boolean) { root.visible = visible } }
 }

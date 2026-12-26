@@ -4,6 +4,13 @@ export type Lane = { width: number; points: [number,number][] }
 export const canal = { x: 28.85, radius: 2.08, start: -10.31, end: 28.74 }
 export const bridges = [{ z: 0, depth: 6.36 }, { z: 10.76, depth: 2.74 }, { z: 26.34, depth: 2.65 }]
 export const pools = [-1,1].map(s => ({ x: s*15.15, z: -32.54, halfX: 3.9, halfZ: 3.14 }))
+// Only the stretches between bridges expose a water surface. The scenery,
+// collision rails and live fluid solver all use the same clear spans.
+export const reaches = Array.from([...bridges,{z:canal.end,depth:0}], (next,i) => {
+  const prev=i===0?canal.start:bridges[i-1].z+bridges[i-1].depth/2
+  const end=next.z-next.depth/2
+  return {x:canal.x,z:(prev+end)/2,halfX:canal.radius,halfZ:(end-prev)/2,height:.49}
+})
 export const kiosks = [-1,1].map(s => ({ x: s*27.24, z: -32.48 }))
 export const courtGates = [-1,1].map(s => ({ x: s*20.32, z: -14.48 }))
 

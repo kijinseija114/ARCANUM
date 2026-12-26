@@ -211,7 +211,9 @@ class Machine implements VirtualMachine {
     this.quota = this.budget.perTick
     this.inTick = true
     if (!this.quota) throw new Fault('TICK_LIMIT', '每步指令配额为零。')
-    const upkeep = liveCount(this.host, this.budget.entities)
+    const controllers = this.host.upkeepMana?.() ?? 0
+    if (!Number.isSafeInteger(controllers) || controllers < 0) throw new Fault('HOST_RESULT', '宿主返回了无效的维持费。')
+    const upkeep = liveCount(this.host, this.budget.entities) + controllers
     if (upkeep > this.meter.mana && this.summonSite) this.site = this.summonSite
     this.meter.pay(0, upkeep)
     this.prune()

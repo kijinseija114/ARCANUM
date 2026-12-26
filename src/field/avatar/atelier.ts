@@ -41,6 +41,8 @@ export class Atelier {
     this.joint(-1, 0, 0, 0)
   }
 
+  get indexCount() { return this.indices.length }
+
   joint(parent: number, x: number, y: number, z: number) {
     const joint = new T.Object3D()
     const index = this.joints.length
@@ -83,11 +85,14 @@ export class Atelier {
     const index = result.getIndex()!
     const all = index.array.slice()
     let current: Loadout | undefined
-    const select = (next: Loadout) => {
+    let first = 0
+    const select = (next: Loadout, firstIndex = 0) => {
       const previous = current
-      if (previous && this.pieces.every(({ slot }) => next[slot] === previous[slot])) return false
-      let start = 0, count = 0
+      if (previous && first === firstIndex && this.pieces.every(({ slot }) => next[slot] === previous[slot])) return false
+      first = firstIndex
+      let start = first, count = 0
       for (const piece of this.pieces) {
+        if (piece.end <= first) continue
         if (next[piece.slot] === piece.id) continue
         index.array.set(all.subarray(start, piece.start), count)
         count += piece.start - start

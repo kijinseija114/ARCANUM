@@ -1,0 +1,49 @@
+[
+  {
+    "phase": "typecheck",
+    "started": "2026-12-13T19:57:02.5657991+08:00",
+    "argv": [
+      "run",
+      "typecheck"
+    ],
+    "code": 0,
+    "elapsedMs": 11246
+  },
+  {
+    "phase": "unit",
+    "started": "2026-12-13T19:57:14.0407912+08:00",
+    "argv": [
+      "test",
+      "--",
+      "--maxWorkers=1"
+    ],
+    "code": 0,
+    "elapsedMs": 34059
+  },
+  {
+    "phase": "build",
+    "started": "2026-12-13T19:57:48.3067930+08:00",
+    "argv": [
+      "run",
+      "build",
+      "--",
+      "--outDir",
+      ".local/g0-a1/b31ec43-1956/dist"
+    ],
+    "code": 0,
+    "elapsedMs": 31186
+  },
+  {
+    "phase": "e2e",
+    "started": "2026-12-13T19:58:26.2323060+08:00",
+    "argv": [
+      "run",
+      "test:e2e",
+      "--",
+      "--output",
+      ".local/g0-a1/b31ec43-1956/e2e"
+    ],
+    "code": 0,
+    "elapsedMs": 185717
+  }
+]

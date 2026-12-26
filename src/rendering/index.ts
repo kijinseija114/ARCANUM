@@ -6,6 +6,10 @@ import { createBodies } from './bodies'
 import { cacheBackdrop, createCompositor } from './compositor'
 import { createEffects } from './effects'
 import { createInscriptions } from './inscriptions'
+import { loadInstruments } from './instruments'
+import { halfHeight } from './surface'
+import { createReactions } from './reactions'
+import { createFlow, volumetricWater } from './flow'
 import { addPlatform } from './platform'
 import { sharedUniforms, STEP } from './shared'
 import { addTemple } from './temple'
@@ -76,9 +80,25 @@ export function createArena(canvas: HTMLCanvasElement, onPick: (handle: EntityHa
   const bodies = createBodies(scene, common)
   const trails = createTrails(scene, common)
   const effects = createEffects(scene, common, composer.impact)
+  const reactions = createReactions(scene, software, true)
+  const flow = createFlow(scene, true)
   let w = 0, h = 0, dirty = true, tick = -1, disposed = false
   let list: readonly SceneBody[] = []
+  let cells: WorldFrame['water']
   let selection: EntityHandle | null = null
+  // Start immediately with the collider-sized procedural models. The file
+  // can finish after the arena is suspended, reset or even disposed.
+  void loadInstruments().then(assets => {
+    if (disposed) {
+      assets.dial.dispose()
+      assets.cradle.dispose()
+      return
+    }
+    bodies.install(assets)
+    dirty = true
+  }).catch(() => {
+    if (!disposed) console.warn('未载入试验场仪器，继续使用基础模型')
+  })
 
   function resize() {
     const width = canvas.clientWidth, height = canvas.clientHeight
@@ -120,13 +140,14 @@ export function createArena(canvas: HTMLCanvasElement, onPick: (handle: EntityHa
     const ray = new T.Ray(), point = new T.Vector3(), box = new T.Box3(), sphere = new T.Sphere()
     let best: number = Infinity, hit: EntityHandle | null = null
     for (const body of list) {
+      if (body.flowing) continue
       center.copy(body.position)
       quat.copy(body.rotation).invert()
       ray.origin.copy(raycaster.ray.origin).sub(center).applyQuaternion(quat)
       ray.direction.copy(raycaster.ray.direction).applyQuaternion(quat)
       const r = Math.max(body.size, .197)
-      if (body.shape === 'Cube' || body.shape === 'Crystal') {
-        box.max.set(r, body.shape === 'Crystal' ? r * 1.678 : r, r)
+      if (body.shape !== 'Stone' && body.shape !== 'Shard' && body.shape !== 'Light' && body.shape !== 'Plasma') {
+        box.max.set(r, halfHeight(body) * (body.shape === 'Crystal' ? 1.678 : 1), r)
         box.min.copy(box.max).negate()
         if (!ray.intersectBox(box, point)) continue
       } else {
@@ -135,6 +156,28 @@ export function createArena(canvas: HTMLCanvasElement, onPick: (handle: EntityHa
       }
       const t = offset.copy(point).sub(ray.origin).lengthSq()
       if (t < best) { hit = body.handle; best = t }
+    }
+    if (cells) {
+      for (const cell of cells) {
+        if (cell.kg <= 0 || cell.radius <= 0 || cell.depth <= 0) continue
+        if (volumetricWater(cell)) {
+          offset.set(cell.radius, .5 * cell.depth, cell.radius)
+          ray.origin.copy(raycaster.ray.origin).sub(cell.position).divide(offset)
+          ray.direction.copy(raycaster.ray.direction).divide(offset).normalize()
+          sphere.radius = 1
+          if (!ray.intersectSphere(sphere, point)) continue
+          const t2 = point.sub(ray.origin).multiply(offset).lengthSq()
+          if (t2 < best) { best = t2; hit = cell.source }
+          continue
+        }
+        if (Math.abs(raycaster.ray.direction.y) < .0001) continue
+        const t = (cell.position.y + .5 * cell.depth - raycaster.ray.origin.y) / raycaster.ray.direction.y
+        if (t < 0 || t * t >= best) continue
+        raycaster.ray.at(t, point)
+        if ((point.x - cell.position.x) ** 2 + (point.z - cell.position.z) ** 2 > cell.radius ** 2) continue
+        hit = cell.source
+        best = t * t
+      }
     }
     if (hit) onPick(hit)
   }
@@ -150,10 +193,15 @@ export function createArena(canvas: HTMLCanvasElement, onPick: (handle: EntityHa
         selection = null
         trails.reset()
         effects.reset()
+        reactions.reset()
+        flow.reset()
         diagram.highlight([], false)
         common.uCast.value = common.uFault.value = 0
       }
       list = frame.bodies
+      cells = frame.water
+      reactions.tick(frame)
+      flow.tick(frame)
       if (tick !== frame.tick || frame.tick === 0) {
         trails.sync(list, frame.tick)
         effects.sync(frame)
@@ -171,6 +219,8 @@ export function createArena(canvas: HTMLCanvasElement, onPick: (handle: EntityHa
       controls.update(delta)
       if (dirty) {
         bodies.update(list, selection)
+        reactions.upload()
+        flow.upload()
         effects.upload(bodies.glow, bodies.pool)
         bodies.commit()
         trails.upload(list)
@@ -203,6 +253,8 @@ export function createArena(canvas: HTMLCanvasElement, onPick: (handle: EntityHa
       canvas.removeEventListener('pointermove', move)
       canvas.removeEventListener('pointercancel', cancel)
       controls.dispose()
+      reactions.dispose()
+      flow.dispose()
       diagram.dispose()
       composer.dispose()
       ink.dispose()

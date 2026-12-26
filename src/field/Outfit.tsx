@@ -1,10 +1,12 @@
 import { useState } from 'react'
 import {
-  ArrowRight, Check, Footprints, Gem, Heart, RotateCcw, Scale, Shield, Shirt, WandSparkles,
+  ArrowRight, Check, Footprints, Gem, Heart, Palette, RotateCcw, Scale, Shield, Shirt, WandSparkles,
 } from 'lucide-react'
 import { catalog, charge, defaultLoadout, derive, spellError, type Loadout, type Stats } from './equipment'
 import { numberText } from './expedition'
 import { SpellGlyph } from './Heraldry'
+import { KksWardrobe } from './avatar/KksWardrobe'
+import { localWardrobe } from './avatar/wardrobe'
 import { STEP } from './motion'
 import type { MenuProps } from './Panels'
 import './outfit.css'
@@ -284,7 +286,8 @@ function SpellLimits({ info, session, stats }: Pick<MenuProps, 'info' | 'session
 
 export function Outfit({ info, session }: MenuProps) {
   const [draft, select] = useState(info.loadout)
-  const [assembling, assemble] = useState(false)
+  const [tab, chooseTab] = useState<'gear' | 'wand' | 'looks'>('gear')
+  const assembling = tab === 'wand', dressing = tab === 'looks'
   const stats = derive(draft)
   const changes = allSlots.filter(slot => draft[slot] !== info.loadout[slot]).length
   const initial = allSlots.every(slot => draft[slot] === defaultLoadout[slot])
@@ -292,17 +295,14 @@ export function Outfit({ info, session }: MenuProps) {
   const error = excess > 0 ? '超重 ' + numberText(excess) + ' kg，请减重' : info.equipError
   return <>
     <div className="v-kit-tabs" role="group" aria-label="配装方式">
-      <button aria-pressed={!assembling} onClick={() => assemble(false)}><Shirt size={17}/>穿戴装备</button>
-      <button aria-pressed={assembling} onClick={() => assemble(true)}><WandSparkles size={17}/>组装魔杖</button>
+      <button aria-pressed={tab === 'gear'} onClick={() => chooseTab('gear')}><Shirt size={17}/>穿戴装备</button>
+      <button aria-pressed={assembling} onClick={() => chooseTab('wand')}><WandSparkles size={17}/>组装魔杖</button>
+      {localWardrobe() && <button aria-pressed={dressing} onClick={() => chooseTab('looks')}><Palette size={17}/>更换外观</button>}
     </div>
     <div className="v-sheet v-kit" key={String(assembling)} data-wand={assembling}>
-      <div className="v-kit-preview">
-        <div>
-          <Illustration draft={draft} assembling={assembling}/>
-          <h3>{assembling ? '魔杖' : '旅行法师'}</h3>
-        </div>
-      </div>
-      <div className="v-kit-choices">
+      {assembling ? <div className="v-kit-preview"><div><Illustration draft={draft} assembling/><h3>魔杖</h3></div></div> :
+        <KksWardrobe draft={draft} dressing={dressing}><Illustration draft={draft} assembling={false}/></KksWardrobe>}
+      {!dressing && <div className="v-kit-choices">
         {(assembling ? wand : wear).map(slot => <Choices slot={slot} key={slot} draft={draft} select={select}/>)}
         {assembling ? <SpellLimits info={info} session={session} stats={stats}/> :
           <div className="v-kit-note">
@@ -313,8 +313,11 @@ export function Outfit({ info, session }: MenuProps) {
               <p>负重越大，奔跑越费体力。步行或停下可恢复体力。</p>
             </div>
           </div>}
-      </div>
-      <Attributes info={info} stats={stats} assembling={assembling}/>
+        <details className="v-kit-comparison">
+          <summary>查看{assembling ? '魔杖' : '角色'}属性</summary>
+          <Attributes info={info} stats={stats} assembling={assembling}/>
+        </details>
+      </div>}
     </div>
     <footer className="v-kit-actions">
       <div className="v-kit-weight" data-over={excess > 0}>
@@ -322,7 +325,7 @@ export function Outfit({ info, session }: MenuProps) {
         <i><span style={{ width: Math.min(100, 100 * stats.weight / stats.capacity) + '%' }}/></i>
       </div>
       <p role="status" className={error ? 'v-kit-warning' : ''}>
-        {error || (changes ? '已暂选 ' + changes + ' 项，关闭不保存' : '选择装备后预览变化')}
+        {error || (changes ? '暂选 ' + changes + ' 项，应用后生效' : dressing ? '搭配可单独保存' : '选中装备可预览变化')}
       </p>
       <button disabled={initial} onClick={() => select(defaultLoadout)}><RotateCcw size={15}/>恢复初始配装</button>
       <button className="v-kit-apply" disabled={!!error || !changes} onClick={() => session.equip(draft)}>

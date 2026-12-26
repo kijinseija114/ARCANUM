@@ -234,8 +234,13 @@ describe('one Rapier field, independent VM hosts', () => {
     expect(x).toBeLessThan(-2.9)
     b.clearCast()
     const c = open(3)
+    // Stopping b also released its gravity controller. Keep the two
+    // measurements under identical gravity so we isolate the rope.
+    c.call('set_gravity', [cube, 0])
     c.call('set_velocity', [cube, vec3(8, 0, 0)])
-    advance(40)
+    // The released cube now slows under quadratic drag. Check the same
+    // crossing after a full second, well beyond both rope limits.
+    advance(60)
     expect((c.call('position_of', [cube]) as Vec3).x).toBeGreaterThan(0)
   })
 

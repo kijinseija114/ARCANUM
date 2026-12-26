@@ -1,5 +1,5 @@
 import AxeBuilder from '@axe-core/playwright'
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page } from './fixture'
 import { ATLAS_KEY, regionIds } from '../../src/field/atlas/routes'
 
 const hud = (page: Page) => page.getByTestId('village-hud')
@@ -52,6 +52,10 @@ test('地图只为实地探索过的地点开放传送，重访、重试和切�
   await map(page)
   await site(page,'meadow').click()
   await at(page,'meadow')
+  // Keep a persistent ring for the restart check. A bolt can hit the
+  // streamside props and expire between two browser frames.
+  await page.keyboard.press('2')
+  await expect(hud(page)).toHaveAttribute('data-slot','2')
   await page.keyboard.press('q')
   await expect(hud(page)).toHaveAttribute('data-circles','0.00,6.00')
   await page.keyboard.press('r')
@@ -104,7 +108,7 @@ test('全部地区可连续载入，切换地形不会带入旧场景的法阵�
       for (const width of [320,390,412]) {
         await page.setViewportSize({width,height:740})
         await expect.poll(() => page.locator('.v-location h1').evaluate(title =>
-          title.getBoundingClientRect().right < document.querySelector('.v-return')!.getBoundingClientRect().left
+          title.getBoundingClientRect().right < document.querySelector('.v-tools button')!.getBoundingClientRect().left
         )).toBe(true)
       }
       await page.setViewportSize(viewport)
@@ -115,7 +119,8 @@ test('全部地区可连续载入，切换地形不会带入旧场景的法阵�
 
 async function visitCapital(page: Page) {
   await page.addInitScript(key => localStorage.setItem(key,JSON.stringify(['village','capital'])),ATLAS_KEY)
-  await page.goto('/#village')
+  const elaina = process.env.ARCANUM_KKS === '1' && process.env.ARCANUM_OFFLINE === '1'
+  await page.goto(elaina ? '/?avatar=kks#village' : '/#village')
   await at(page,'village')
   await map(page)
   await site(page,'capital').click()
@@ -159,6 +164,16 @@ test('皇城坊图可引路，G 进殿登阶并从原门返回，室内可直接
   await expect(page.locator('.v-world')).toBeFocused()
   await move('w','data-y','1.130')
   await move('s','data-door','hall')
+  const air = page.getByRole('group', {name: '室内通风'})
+  await expect(air).toContainText('密闭')
+  await expect(air.getByText('相对外界气压')).toBeHidden()
+  await air.locator('summary').click()
+  await expect(air.getByText('相对外界气压')).toBeVisible()
+  await air.getByRole('button', {name: '开南门'}).click()
+  await expect(air).toContainText('通风')
+  if (process.env.ARCANUM_CAPTURE) await page.screenshot({path:test.info().outputPath('hall-air.png')})
+  await air.getByRole('button', {name: '关南门'}).click()
+  await expect(air).toContainText('密闭')
   await page.keyboard.press('n')
   await expect(page.getByRole('button',{name:'查看承天殿'})).toHaveAttribute('aria-pressed','true')
   await expect(page.locator('.city-entry')).toContainText('室内')

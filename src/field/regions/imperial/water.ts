@@ -3,20 +3,13 @@ import { dice } from '../../village/paint'
 import type { Obstacle } from '../../village/map'
 import { balustrade, lantern } from '../palace'
 import type { RegionModel } from '../types'
-import { bridges, canal, pools } from './streets'
+import { bridges, canal, pools, reaches } from './streets'
 
 const stone = 0xc6bbb4, ivory = 0xffe2b2, wood = 0x803037, teal = 0x1b6170
-const reaches: Obstacle[] = []
-let prev = canal.start
-for (const crossing of [...bridges, { z: canal.end, depth: 0 }]) {
-  const end = crossing.z - crossing.depth/2
-  reaches.push({ x: canal.x, z: (prev+end)/2, halfX: canal.radius, halfZ: (end-prev)/2, height: .49 })
-  prev = crossing.z + crossing.depth/2
-}
-
 function lotus(m: Masonry, x: number, z: number, scale: number, bloom: boolean) {
   const p = (a: number, r: number, y: number): Point =>
-    [x+scale*r*Math.cos(a),.071+scale*y,z+scale*r*Math.sin(a)]
+    [x+scale*r*Math.cos(a),.082+scale*y,z+scale*r*Math.sin(a)]
+  m.beam([x,.022,z],[x,.126,z],.012*scale,.007*scale,0x326551,5,0x83b267)
   for (let i=0;i<9;i++) {
     const a = i*.67
     m.quad(p(a,0,.017),p(a,.36,.044),p(a+.34,.396,.061),p(a+.67,.36,.044),
@@ -30,13 +23,13 @@ function lotus(m: Masonry, x: number, z: number, scale: number, bloom: boolean) 
 function pond(m: Masonry, pool: Obstacle, index: number) {
   const { x,z,halfX:w,halfZ:d } = pool
   m.frame(x,0,z)
-  m.quad([-w,.038,d],[w,.038,d],[w,.038,-d],[-w,.038,-d],0x197274,undefined,0x349497)
+  m.quad([-w,.022,d],[w,.022,d],[w,.022,-d],[-w,.022,-d],0x25485a,undefined,0x607779)
   const rand = dice(index*293+51)
   for (let i=0;i<Math.ceil(w*d*13);i++) {
     const u = (rand()-.5)*(2*w-.69), v = (rand()-.5)*2*d
     const l = rand()*.43+.035, h = rand()*.089+.03
-    const shade = [0x206974,0x5ab8ad,0x248281,0x99d3b1,0x3d9d9e]
-    m.quad([u-l,.042,v],[u,.042,v+h],[u+l,.042,v],[u,.042,v-h],shade[i%5])
+    const shade = [0x32465a,0x617776,0x474f64,0x979580,0x516467]
+    m.quad([u-l,.024,v],[u,.024,v+h],[u+l,.024,v],[u,.024,v-h],shade[i%5])
   }
   for (let i=0;i<w*d*.96;i++) {
     const u = (i%2 ? -1 : 1)*(w-.74-rand()*.62), v = (rand()-.5)*(d*2-1)
@@ -95,18 +88,31 @@ function koi(m: Masonry, color: number) {
 
 export const waterside: RegionModel = {
   obstacles: [
-    ...reaches, ...pools.map(p => ({ ...p, height: 1.01 })),
+    // Keep travellers on the walkways, but let sight lines and spells
+    // pass over the parapet into the actual pool volume.
+    ...[...reaches,...pools].flatMap(p => [
+      {...p,height:.022},
+      ...[-1,1].map(s=>({...p,x:p.x+s*(p.halfX-.1),halfX:.12,height:.49})),
+      ...[-1,1].map(s=>({...p,z:p.z+s*(p.halfZ-.05),halfZ:.07,height:p.halfX>3?1.01:.32})),
+    ]),
     ...bridges.flatMap(b => [-1,1].map(s => ({
       x: canal.x, z: b.z+s*(b.depth/2+.095), halfX: canal.radius+.34, halfZ: .096, height: 1.18,
     }))),
   ],
   moving: [...pools,reaches[0],reaches[2]].map(({ x,z,halfZ },i) => ({
-    pivot: { x, y: .123, z },
+    pivot: { x, y: .022, z },
     build: m => koi(m, i%2 ? 0xff9623 : 0xf44823),
-    animate(mesh,t) {
-      const a = t*.58+i*4.1, r = Math.min(halfZ*.52,2.35)
-      mesh.position.set(.84*Math.sin(a),0,r*Math.cos(a))
-      mesh.rotation.y = Math.atan2(.84*Math.cos(a),-r*Math.sin(a))
+    animate(mesh,t,frame) {
+      const a=t*.58+i*4.1,r=Math.min(halfZ*.52,2.35)
+      const u=.84*Math.sin(a),v=r*Math.cos(a)
+      const b=frame?.basins?.find(b=>b.bank==='garden' && b.center.x===x && b.center.z===z)
+      const cell=b?.cells[Math.floor(v/b.dx+b.nz/2)*b.nx+Math.floor(u/b.dx+b.nx/2)]
+      const depth=cell?cell.level-(cell.bedY??.022):.061
+      mesh.visible=!cell || (depth>.029 && cell.temperatureC<42 && !cell.oilBurning &&
+        (cell.broken || cell.flooded || cell.iceM<.001))
+      mesh.scale.y=Math.min(.51,depth*4.1)
+      mesh.position.set(u,depth*.54,v)
+      mesh.rotation.y=Math.atan2(.84*Math.cos(a)+(cell?.velocity?.x??0),-r*Math.sin(a)+(cell?.velocity?.z??0))
     },
   })),
   build(m) {

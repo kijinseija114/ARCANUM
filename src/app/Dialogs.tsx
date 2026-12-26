@@ -1,13 +1,11 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { useMemo, useState } from 'react'
 import {
   ArrowDownToLine, ArrowUpRight, Binary, BookOpen, Box, Braces, Check, ChevronRight, CodeXml, Download,
-  ClipboardPaste, Copy, FileCode2, Flame, FolderOpen, Hexagon, Orbit, Save, Search, Share2, Shield, Sparkles, Telescope, Trash2,
-  TreePine, Trophy, Upload, Waypoints, Wind, X,
+  ClipboardPaste, Copy, FileCode2, Flame, FolderOpen, Hexagon, Orbit, Save, Share2, Shield, Sparkles, Telescope, Trash2,
+  TreePine, Trophy, Upload, Wind, Waves, X,
 } from 'lucide-react'
-import { BUILTINS } from '../contracts'
 import { examples, momentumExample } from '../examples'
 import { fieldSpells } from '../field/spells'
-import { builtinHint, forms, signature } from '../ide/reference'
 import { challenges, type Challenge } from './challenges'
 import { IconButton, Modal, digits } from './ui'
 import type { LibraryItem } from './storage'
@@ -15,9 +13,9 @@ import { revisionActions } from './commissionRevisions'
 import { RevisionShelf } from './RevisionShelf'
 
 const workshopSamples = [...examples, momentumExample]
-const emblems = [Orbit, Wind, Sparkles, Shield, TreePine, Box, Flame]
-export function LibraryDialog({ onClose, saved, load, loadField, loadSaved, remove, create, importFile }: {
-  onClose(): void; saved: LibraryItem[]; load(example: typeof workshopSamples[number]): void; loadSaved(item: LibraryItem): void
+const emblems = [Orbit, Wind, Sparkles, Shield, TreePine, Box, Waves, Flame]
+export function LibraryDialog({ authoring, onClose, saved, load, loadField, loadSaved, remove, create, importFile }: {
+  authoring: boolean; onClose(): void; saved: LibraryItem[]; load(example: typeof workshopSamples[number]): void; loadSaved(item: LibraryItem): void
   loadField(spell: typeof fieldSpells[number]): void
   remove(id: string): void; create(): void; importFile(): void
 }) {
@@ -30,7 +28,7 @@ export function LibraryDialog({ onClose, saved, load, loadField, loadSaved, remo
       <button aria-pressed={page === 'local'} onClick={() => setPage('local')}>我的法术 · {saved.length}</button>
       <button aria-pressed={page === 'revisions'} onClick={() => setPage('revisions')}>委托修订</button>
     </div>
-    <div className="modal-body">
+    <div className="modal-body" key={page}>
       {page === 'revisions' ? <RevisionShelf actions={revisionActions}/> : page === 'local' ? (saved.length ? saved.map(item => <div key={item.id} className="library-entry local">
         <button onClick={() => loadSaved(item)}><span className="library-icon">{item.kind === 'graph' ? <Hexagon/> : <FileCode2/>}</span>
           <span><strong>{item.title}</strong><small>{item.name}{item.kind === 'graph' ? '.acn.json' : '.arc'} · {new Date(item.updated).toLocaleString('zh-CN')}</small></span>
@@ -42,10 +40,10 @@ export function LibraryDialog({ onClose, saved, load, loadField, loadSaved, remo
       </div>) : <div className="library-empty"><FolderOpen size={32}/><strong>还没有保存的法术</strong>
         <p>编辑后按 Ctrl + S，将法术保存到当前浏览器。</p></div>)
         : (page === 'field' ? fieldSpells : workshopSamples).map((example, i) => {
-          const Icon = page === 'field' ? [Sparkles, Shield, TreePine, Flame, Orbit][i] : emblems[i]
-          return <button key={example.name} className="library-entry example" onClick={() => page === 'field' ? loadField(fieldSpells[i]) : load(workshopSamples[i])}>
+          const Icon = (page === 'field' ? [Sparkles, Shield, TreePine, Flame, Orbit][i] : emblems[i]) ?? Sparkles
+          return <button key={example.name} className="library-entry example" title={example.name + '.arc'} onClick={() => page === 'field' ? loadField(fieldSpells[i]) : load(workshopSamples[i])}>
             <span className="library-icon"><Icon size={25} strokeWidth={1.5}/></span>
-            <span><strong>{example.title}<small>{example.name}.arc</small></strong><p>{example.summary}</p></span>
+            <span><strong>{example.title}{authoring && <small>{example.name}.arc</small>}</strong><p>{example.summary}</p></span>
             <ChevronRight size={17}/>
           </button>
         })}
@@ -149,56 +147,18 @@ export function FilesDialog({ onClose, source, importFile, exportFile, dirty, im
 export function ChallengesDialog({ current, choose, onClose }: {
   current?: Challenge; choose(challenge?: Challenge): void; onClose(): void
 }) {
+  const [hints, showHints] = useState(false)
   return <Modal title="试验场挑战" icon={Trophy} onClose={onClose} className="challenge-modal">
     <div className="modal-body">
-      <p className="help-text">选择挑战会重置场地。可以使用任意法术，结果由每一步真实的物理状态判定。</p>
+      <div className="trial-intro"><p>选中试炼会重置场地，可以用任何法术。</p>
+        <button onClick={() => showHints(!hints)} aria-pressed={hints}>{hints ? '收起提示' : '查看提示'}</button>
+      </div>
       {challenges.map((item, i) => <button key={item.id} className="library-entry challenge" onClick={() => choose(item)}>
         <span className="trial-number">{digits(i + 1, 2)}</span>
-        <span><strong>{item.name}</strong><p>{item.detail}</p><small>{item.hint}</small></span>
+        <span><strong>{item.name}</strong><p>{item.detail}</p>{hints && <small>{item.hint}</small>}</span>
         {current?.id === item.id ? <Check size={17}/> : <ChevronRight size={17}/>}
       </button>)}
     </div>
     <footer><button className="btn" onClick={() => choose()}><Telescope size={16}/>自由试验</button></footer>
-  </Modal>
-}
-
-const shortcuts = [
-  ['Ctrl + Enter', '编译'], ['F5', '重新施法'], ['F8', '暂停或继续'], ['F10', '单步执行'], ['Shift + F5', '停止'],
-  ['Ctrl + S', '保存'], ['Ctrl + Space', '补全'], ['F12', '转到定义'], ['Esc', '退出放大视图或关闭弹窗'],
-]
-function Step({ title, children }: { title: string; children: ReactNode }) {
-  return <div className="guide-step"><h3>{title}</h3><p>{children}</p></div>
-}
-export function GuideDialog({ onClose }: { onClose(): void }) {
-  const [tab, setTab] = useState(0)
-  const [query, setQuery] = useState('')
-  const matches = (v: string) => v.toLowerCase().includes(query.trim().toLowerCase())
-  const entries = [
-    ...forms.map(([, title, help]) => ({ title, help })),
-    ...BUILTINS.map(b => ({ title: signature(b), help: builtinHint(b) })),
-  ].filter(e => matches(e.title + e.help))
-  return <Modal icon={BookOpen} title="工坊手册" onClose={onClose}>
-    <div className="modal-tabs">
-      {['快速上手', '原语参考', '快捷键'].map((name, i) => <button key={name} aria-pressed={tab === i} onClick={() => setTab(i)}>{name}</button>)}
-    </div>
-    <div className="modal-body">
-      {tab === 0 && <>
-        <Step title="01　让星轨动起来">初次打开会停在「天体风暴」预演的第 52 步。按继续让它运行，或点击施法从头开始。鼠标拖动旋转视角，右键拖动平移，滚轮缩放。点击中心晶体或地面测试物，设定下一次施法的目标。</Step>
-        <Step title="02　改写法术">试着把 <code>let radius = 5.0;</code> 改为 <code>3.0</code>，点击编译，观察右侧的符文变化。再次施法即可看到新的轨道。每次施法都会从初始世界开始。</Step>
-        <Step title="03　从符文中施法">选中源码或点击符文查看指令与端口。点击「常量」，修改数值并应用，会进入独立符文图模式。此时左侧显示反汇编。可以导出 JSON 或 SVG，重新导入后独立执行。点击「返回源码」恢复源码草稿。</Step>
-        <Step title="04　调试与预算">一秒包含 60 个物理步。单步执行一条指令，全部任务都在等待时前进一个模拟步。当前任务、寄存器、事件、最近指令及消耗都可在调试器中查看。程序超出预算时会停止，点击错误可定位。</Step>
-        <Step title="05　走进星栖村">点击工具栏的地图进入村庄。按 WASD 移动，空格从杖尖施法，E 选择地面阵心，再按 E 确认。按 6 使用当前工坊的法术，J 选择旅途关卡，M 打开世界地图。法术库中的「村庄法术」提供五份可编辑源码。</Step>
-        <Step title="06　调整旅行法术">在「村庄法术」选择星花庭或翡翠环，调整花瓣数或每圈星数。预计值随输入变化，实测峰值来自本次试放。修改其他逻辑后可继续使用源码和常量编辑器。</Step>
-        <Step title="07　观察星爆术">在示例中选择星爆术，施法后查看「动量与伤害」。试着改变初速和注能量，对比实际耗魔、爆炸半径和各目标的承伤。</Step>
-        <div className="guide-icons"><Flame size={15}/>法力限制物理操作　<Waypoints size={15}/>Gas 限制运算</div>
-      </>}
-      {tab === 1 && <>
-        <label className="search"><Search size={16}/><input aria-label="查找原语" placeholder="搜索名称、类型或说明" value={query} onChange={e => setQuery(e.target.value)}/></label>
-        {entries.map(e => <div key={e.title} className="reference-entry"><code>{e.title}</code><p>{e.help}</p></div>)}
-        {!entries.length && <p>没有匹配的原语。</p>}
-      </>}
-      {tab === 2 && shortcuts.map(([key, description]) =>
-        <div className="shortcut" key={key}><span>{description}</span><kbd>{key}</kbd></div>)}
-    </div>
   </Modal>
 }

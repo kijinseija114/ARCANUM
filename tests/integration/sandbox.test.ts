@@ -31,7 +31,7 @@ function advance(vm: VirtualMachine) {
   return world.step()
 }
 
-describe('六份源码经符文图、字节码、VM 到 Rapier', () => {
+describe('示例源码经符文图、字节码、VM 到 Rapier', () => {
   for (const example of examples) {
     it(example.name, () => {
       const graph = graphFrom(example.source)
@@ -40,8 +40,10 @@ describe('六份源码经符文图、字节码、VM 到 Rapier', () => {
       const populations: number[] = []
       let peak = 0, callbacks = 0, impulse = 0, closest = Infinity, tick = 0
       let before = 0
+      let waterKg = 0
       while (vm.status === 'running' && tick++ < 1801) {
         const snap = advance(vm)
+        if (snap.water?.length) waterKg = Math.max(waterKg, snap.water.reduce((m, p) => m + p.kg, 0))
         const live = snap.bodies.filter(b => b.role === 'summoned')
         if (before === 0 && live.length) populations.push(live.length)
         before = live.length
@@ -64,6 +66,11 @@ describe('六份源码经符文图、字节码、VM 到 Rapier', () => {
         case 'AutonomousBlades': expect(peak).toBe(6); expect(callbacks).toBeGreaterThan(0); break
         case 'Aegis': expect(impulse).toBeGreaterThanOrEqual(10); break
         case 'FractalGenesis': expect(peak).toBe(63); break
+        case 'Runoff':
+          expect(waterKg).toBeCloseTo(.5, 6)
+          expect(world.frame.water).toEqual([])
+          expect(impulse).toBe(2)
+          break
         case 'ArcaneLife':
           expect(peak).toBe(5)
           expect(seen.size).toBe(16 * 5)
@@ -92,7 +99,12 @@ it('不保留源码，重载符文图得到相同指令轨迹和物理结果，�
   const restored = deserialize(disk)
   expect(run(restored)).toEqual(original)
   const n = restored.nodes.find(n => n.literal === 9.75)!
-  expect(run(changeConstant(restored, n.id, 19.5)).velocity).toBeCloseTo(original.velocity * 2, 4)
+  const edited = run(changeConstant(restored, n.id, 19.5))
+  // Doubled initial momentum, then quadratic drag and the crystal's suspension.
+  const initial = 19.5 / 2
+  const k = .5 * 1.225 * .53 * Math.PI * .76 ** 2 / 2
+  expect(edited.velocity).toBeCloseTo(initial / (1 + k * initial / 60) / (1 + .95 / 60), 4)
+  expect(edited.velocity).toBeLessThan(original.velocity * 2)
   expect(restored.nodes.find(v => v.id === n.id)?.literal).toBe(9.75)
 })
 

@@ -64,8 +64,12 @@ describe('动量与预扣', () => {
       let left = mana_remaining();
     `)
     expect(trace('set_velocity').map(t => t.mana)).toEqual([25, 7, 0, 0, 0, 0, 0, 0, 1])
-    expect(trace('mana_remaining')[0].value).toBe(String(2048 - 64 - 25 - 8))
-    expect(vm.inspect().mana).toBe(2048 - 64 - 25 - 8)
+    // 1 kg wood from the supply plane to y=4 m. Charge once for
+    // 1536 J of forming plus mgh, independently of the steering credit.
+    const creation = 32 + Math.ceil((1536 + 9.81 * 4) / 16)
+    expect(trace('summon').map(t => t.mana)).toEqual([32, creation])
+    expect(trace('mana_remaining')[0].value).toBe(String(2048 - 32 - creation - 25 - 8))
+    expect(vm.inspect().mana).toBe(2048 - 32 - creation - 25 - 8)
   })
 
   it('同一步的合力按上限折算，拆分施力或同时设置初速不能绕过预付', () => {

@@ -1,9 +1,10 @@
 import * as T from 'three'
+import type {Breeze} from './breeze'
 import { dice } from './paint'
 
 // Each layer uses one instanced quad. Wrap the field around the camera in
 // world coordinates, so the drops stay in place as the traveller moves.
-export function addPrecipitation(parent: T.Group, low: boolean) {
+export function addPrecipitation(parent: T.Group, low: boolean,breeze:Breeze) {
   const rand = dice(7483)
   const time = { value: 0 }
   function layer(flakes: boolean, count: number) {
@@ -17,9 +18,10 @@ export function addPrecipitation(parent: T.Group, low: boolean) {
     const opacity = { value: 0 }
     const material = new T.ShaderMaterial({
       transparent: true, depthWrite: false,
-      uniforms: { uTime: time, uSnow: { value: flakes }, uOpacity: opacity },
+      uniforms: { uTime: time, uWind:breeze.speed, uTravel:breeze.travel, uSnow: { value: flakes }, uOpacity: opacity },
       vertexShader: /* glsl */`
         uniform float uTime,uOpacity;
+        uniform vec2 uWind,uTravel;
         uniform bool uSnow;
         attribute vec4 seed;
         varying vec2 vP;
@@ -29,13 +31,14 @@ export function addPrecipitation(parent: T.Group, low: boolean) {
           const vec3 span=vec3(34.,18.,34.);
           vec3 centre=modelMatrix[3].xyz;
           vec3 p=seed.xyz*span;
-          vec3 velocity=vec3(1.52,-8.-3.1*seed.w,.47);
+          vec3 velocity=vec3(uWind.x,-8.-3.1*seed.w,uWind.y);
+          p.xz+=uTravel;
           if(uSnow) {
             float phase=uTime*(1.2+.7*seed.w)+seed.x*41.;
-            p+=vec3(.36,-.74-.75*seed.w,.13)*uTime;
+            p.y+=(-.74-.75*seed.w)*uTime;
             p.xz+=vec2(.44*sin(phase),.31*cos(.74*phase));
           } else {
-            p+=velocity*uTime;
+            p.y+=velocity.y*uTime;
           }
           p=mod(p-centre+span*.5,span)-span*.5;
           vec4 eye=modelViewMatrix*vec4(p,1.);

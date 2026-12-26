@@ -9,7 +9,7 @@ import { serialize } from '../circle'
 import type { Literal, SourceSpan } from '../contracts'
 import { examples, blankSource, momentumExample } from '../examples'
 import type { Inscription } from '../field/grimoire'
-import { chapters } from '../field/journey'
+import { chapters,freeIndex } from '../field/journey'
 import { destinationFor, isGlimmer } from '../field/objectives/glimmer'
 import type { EditorControl } from '../ide/CodeEditor'
 import { LanguageClient } from '../ide/language-service/client'
@@ -21,13 +21,18 @@ import { download, library, type LibraryItem } from './storage'
 import { revisionActions } from './commissionRevisions'
 import { Debugger, type DebugTab } from './Debugger'
 import { RunePanel } from './RunePanel'
-import { ChallengesDialog, FilesDialog, GuideDialog, LibraryDialog, SaveDialog, type FileFormat } from './Dialogs'
+import { ChallengesDialog, FilesDialog, LibraryDialog, SaveDialog, type FileFormat } from './Dialogs'
+import { PlayDesk, ReadingDialog } from './PlayDesk'
 import { Resizer, StageOverlay, StatusBar, Toolbar, ViewSelector, type DialogName, type View } from './Workbench'
 import { IconButton, Sigil, message } from './ui'
 import { buildTravelEdit, planTravelEdit, type TravelEdit, type TravelHistory } from './travelEditing'
 import { parseTravelValue } from './travelParameters'
 import { TravelTuner, type TravelTunerProps, type WorkshopDestination, type WorkshopReturnIntent } from './TravelTuner'
+import type { Recipe } from './ballistics'
+import type { LabRecipe } from './materials'
 
+const WorkshopGuide = lazy(() => import('./WorkshopGuide'))
+const BallisticsDialog = lazy(() => import('./BallisticsDialog'))
 const CodeEditor = lazy(() => import('../ide/CodeEditor'))
 const Village = lazy(() => import('../field/Village'))
 interface Draft {
@@ -41,6 +46,8 @@ interface Draft {
   id?: string
   tuning?: TravelHistory
   destination?: WorkshopDestination
+  recipe?: Recipe
+  material?: LabRecipe
 }
 interface Rewrite {
   destination: WorkshopDestination
@@ -56,11 +63,14 @@ const storageId = () => crypto.randomUUID?.() ?? Array.from(crypto.getRandomValu
   byte => byte.toString(16).padStart(2, '0')).join('')
 const normalize = (source: string) => source.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
 
+const roaming=()=>!location.hash || location.hash==='#roam'
+const inWorld=()=>roaming() || location.hash==='#village'
 export default function App() {
-  const [field, setField] = useState(() => location.hash === '#village')
+  const [field, setField] = useState(inWorld)
   const [workshopStarted, setWorkshopStarted] = useState(!field)
   const fieldActive = useRef(field)
-  const returnChapter = useRef(0)
+  const returnChapter = useRef(roaming()?freeIndex:0)
+  const [visit,setVisit]=useState(0)
   const pendingReturn = useRef<WorkshopReturnIntent | undefined>(undefined)
   const [entry, setEntry] = useState<WorkshopReturnIntent>()
   const pendingEdit = useRef<{ edit?: Inscription; destination: WorkshopDestination } | undefined>(undefined)
@@ -85,6 +95,9 @@ export default function App() {
   const [inspect, setInspect] = useState(false)
   const [tab, setTab] = useState<DebugTab>('log')
   const [collapsed, setCollapsed] = useState(false)
+  // Mount Monaco on first use and keep it alive when switching back to the arena.
+  const [desk, setDesk] = useState<'first' | 'edit' | 'play'>('first')
+  const playing = desk !== 'edit'
   const [view, setView] = useState<View>('stage')
   const [expand, setExpand] = useState<'stage' | 'runes'>()
   const [code, setCode] = useState(true)
@@ -106,6 +119,19 @@ export default function App() {
   const trapped = session?.runtime.trap
   const flash = (text: string, error = false) => setNotice({ text, error })
   const close = () => setDialog(undefined)
+  function showEditor(next: View = graph ? 'runes' : 'source') {
+    close()
+    setDesk('edit')
+    setExpand(undefined)
+    setView(next)
+    if (next === 'source') setCode(true)
+    if (next === 'runes') setRunes(true)
+  }
+  function showArena() {
+    setDesk('play')
+    setView('stage')
+    setExpand(undefined)
+  }
   const chooseTab = (next: DebugTab) => {
     setTab(next)
     setCollapsed(false)
@@ -114,7 +140,12 @@ export default function App() {
 
   useEffect(() => {
     const navigate = () => {
-      const entering = location.hash === '#village'
+      const entering = inWorld()
+      if(entering) {
+        if(roaming()) returnChapter.current=freeIndex
+        else if(fieldActive.current && !pendingReturn.current) returnChapter.current=0
+        setVisit(n=>n+1)
+      }
       // Only an explicit workshop action carries a commission across this
       // transition. Direct links, history and refresh have no pending intent.
       setEntry(entering ? pendingReturn.current : undefined)
@@ -152,8 +183,9 @@ export default function App() {
     setEntry(undefined)
     const destination = challenge ?? { chapterId: chapters[chapter].id }
     pendingEdit.current = edit || destination.variantId !== undefined ? { edit, destination } : undefined
+    if (pendingEdit.current) setDesk('edit')
     returnChapter.current = chapter
-    history.replaceState(history.state, '', location.pathname + location.search)
+    history.replaceState(history.state, '', location.pathname + location.search + '#workshop')
     fieldActive.current = false
     setWorkshopStarted(true)
     setField(false)
@@ -280,6 +312,7 @@ export default function App() {
   }, [dirty, graph, program])
   useEffect(() => {
     if (!trapped) return
+    setDesk('edit')
     setExpand(undefined)
     chooseTab('log')
     if (trapped.nodeId) selectNode(trapped.nodeId)
@@ -306,7 +339,7 @@ export default function App() {
   }
   function install(next: Program, document: Draft, keepSelection = false) {
     if (!experiment) return
-    experiment.load(next)
+    experiment.load(next, false, document.recipe?.wind)
     if (document.kind === 'source') backup.current = undefined
     if (!document.modified && document.tuning && next.travelParameter) {
       // A graph save may also have saved this source as an independent backup.
@@ -320,7 +353,7 @@ export default function App() {
       setInspect(false)
       setSelected(undefined)
     }
-    if (document.text === momentumExample.source) chooseTab('momentum')
+    if (document.recipe || document.material || document.text === momentumExample.source) chooseTab('momentum')
     else if (tab !== 'momentum' || document.draftId !== draft.draftId) setTab('log')
     if (document.kind === 'graph') setDiagnostics([])
   }
@@ -356,6 +389,7 @@ export default function App() {
         backup.current = undefined
         if (experiment && active) experiment.stop()
         setDraft({ ...doc, compiled: undefined })
+        setDesk('edit')
         chooseTab('diagnostics')
         setExpand(undefined)
         setSelected(undefined)
@@ -380,12 +414,13 @@ export default function App() {
   }
   async function run(action: 'compile' | 'step' | 'cast') {
     if (busy || !ready) return
+    if (playing && action !== 'cast') showEditor(action === 'step' ? 'debug' : undefined)
     const compiled = await build(current.current, action === 'compile')
     if (!compiled) return
     setNotice(undefined)
     if (action === 'cast') {
       setView('stage')
-      experiment.cast()
+      experiment.cast(current.current.material?.material)
     } else if (action === 'step') {
       experiment.step()
     } else flash('编译通过 · ' + compiled.graph.nodes.length + ' 枚符文')
@@ -519,21 +554,25 @@ export default function App() {
       if (next) {
         backup.current = undefined
         install(next, { ...doc, name: next.name })
+        setDesk('edit')
         setRunes(true)
         setView('runes')
         setExpand(undefined)
       } else {
         const compiled = await build(doc, true)
         if (compiled) {
-          setView('source')
+          if (input instanceof File || doc.destination || doc.id) setDesk('edit')
+          setView(doc.recipe || doc.material ? 'stage' : 'source')
           setCode(true)
           setExpand(undefined)
+          if (doc.recipe || doc.material) experiment?.cast(doc.material?.material)
         }
       }
     } catch (err) { if (ticket === job.current && preexisting === current.current) report(err) }
     finally { if (ticket === job.current) setBusy(false) }
   }
   function newFile() {
+    showEditor('source')
     void switchDocument({ name: 'MySpell', text: blankSource, kind: 'source', modified: false })
   }
   useEffect(() => {
@@ -617,14 +656,14 @@ export default function App() {
   } as CSSProperties
   return <>
   {field && <Suspense fallback={<div className="village-pending" role="status"><Sigil size={55}/>正在前往星栖村…</div>}>
-    <Village chapter={returnChapter.current} challenge={entry?.destination} revisions={revisionActions} exit={leaveField} workshop={{
+    <Village key={visit} chapter={returnChapter.current} challenge={entry?.destination} revisions={revisionActions} exit={leaveField} workshop={{
       name: draft.name, source: draft.text, built: dirty ? undefined : program,
       kind: draft.kind, draftId: draft.draftId, builtSource: draft.compiled,
       savedId: draft.modified ? undefined : draft.id,
       prefer: entry ? entry.equip === 'workshop' : graph || draft.modified || draft.text !== initial.text,
     }}/>
   </Suspense>}
-  {workshopStarted && <div className="app" hidden={field}
+  {workshopStarted && <div className="app" hidden={field} data-playing={playing}
     onDragOverCapture={event => {
       if (!event.dataTransfer.types.includes('Files')) return
       event.preventDefault()
@@ -639,15 +678,15 @@ export default function App() {
       if (files.length === 1) void switchDocument(files[0])
       else flash('请一次拖入一个法术文件。', true)
     }}>
-    <Toolbar session={session} compile={() => void run('compile')} cast={() => void run('cast')} step={() => void run('step')}
+    {!playing && <Toolbar play={showArena} session={session} compile={() => void run('compile')} cast={() => void run('cast')} step={() => void run('step')}
       togglePause={() => experiment?.togglePause()} reset={reset} stop={() => experiment?.stop()} open={open} busy={busy}
-      village={ordinaryTravel}/>
+      village={ordinaryTravel}/>}
     <input type="file" accept=".arc,.json,.svg" hidden ref={input} aria-label="导入法术文件" onChange={event => {
       const file = event.target.files?.[0]
       event.target.value = ''
       if (file) void switchDocument(file)
     }}/>
-    {ready && rewrite && !fullscreen && <section className="commission-return" aria-label="返回微光委托">
+    {ready && !playing && rewrite && !fullscreen && <section className="commission-return" aria-label="返回微光委托">
       <div><strong>双生花庭 · 微光</strong>　规则 v{rewrite.destination.ruleVersion}
         <span>回村将重开本局，优先装备第六格</span></div>
       <div>
@@ -658,7 +697,7 @@ export default function App() {
         })}>回村重开</button>
       </div>
     </section>}
-    {ready && parameter && !fullscreen && <TravelTuner parameter={parameter} graph={graph} history={draft.tuning}
+    {ready && !playing && parameter && !fullscreen && <TravelTuner parameter={parameter} graph={graph} history={draft.tuning}
       adjustment={adjustment} disabled={busy && !adjustment?.pending} edit={edit => void editTravel(edit)}
       measuredPeak={session.runtime.status === 'ready' ? undefined : session.peakEntities}
       switchMode={!graph ? () => void editGraph() : backup.current ? () => void switchDocument(backup.current!, undefined, true) : undefined}
@@ -667,11 +706,15 @@ export default function App() {
       data-code={code} data-runes={runes} data-collapsed={collapsed}>
       <section className="stage" aria-label="三维试验场">
         <canvas ref={canvas} aria-label="交互式三维试验场，拖动旋转视角，滚轮缩放，点击实体选择目标"/>
-        {ready && <StageOverlay session={session} experiment={experiment} fullscreen={fullscreen} showCode={code} showRunes={runes}
+        {ready && playing && <PlayDesk session={session} experiment={experiment} draft={draft} dirty={dirty}
+          busy={busy} open={open} village={ordinaryTravel} write={() => showEditor()}
+          cast={() => void run('cast')} reset={reset}/>}
+        {ready && !playing && <StageOverlay session={session} experiment={experiment} fullscreen={fullscreen} showCode={code} showRunes={runes}
+          openPhysics={() => { if (!busy) open('physics') }}
           toggleFull={() => setExpand(fullscreen ? undefined : 'stage')} select={h => experiment.select(h)} openTrials={() => open('trials')}
           toggleCode={() => setCode(true)} toggleRunes={() => setRunes(true)}/>}
       </section>
-      {ready && <>
+      {ready && desk !== 'first' && <>
         <section className="source-pane" aria-label="法术编辑器">
           <div className="panel-head editor-head">
             <button className="filename" title="打开法术库" onClick={() => open('library')}>
@@ -720,11 +763,17 @@ export default function App() {
         </div> : <p role="status">正在构建试验场…</p>}
       </div>}
     </main>
-    {ready && <StatusBar session={session} cursor={cursor} mode={draft.kind} dirty={dirty} compiled={!errors}/>}
-    {ready && !fullscreen && <ViewSelector view={view} errors={errors} change={v => {
+    {ready && !playing && <StatusBar session={session} cursor={cursor} mode={draft.kind} dirty={dirty} compiled={!errors}/>}
+    {ready && !playing && !fullscreen && <ViewSelector view={view} errors={errors} change={v => {
       setExpand(undefined); setView(v); setCollapsed(false)
     }}/>}
-    {dialog === 'library' && <LibraryDialog saved={saved} onClose={close} loadSaved={loadSaved} create={newFile}
+    {dialog === 'readings' && ready && <ReadingDialog session={session} close={close}
+      inspect={() => { chooseTab('momentum'); showEditor('debug') }}/>}
+    {dialog === 'physics' && <Suspense fallback={null}><BallisticsDialog initial={draft.recipe} material={draft.material} onClose={close}
+      experiment={(text, material) => void switchDocument({ name: 'MatterLab', text, material, kind: 'source', modified: true })}
+      fire={(text, recipe) => void switchDocument({ name: 'Ballistics', text, recipe, kind: 'source', modified: true })}/>
+    </Suspense>}
+    {dialog === 'library' && <LibraryDialog authoring={!playing} saved={saved} onClose={close} loadSaved={loadSaved} create={newFile}
       load={example => void switchDocument({ name: example.name, text: example.source, kind: 'source', modified: false })}
       loadField={s => void switchDocument({ name: s.name, text: s.source, kind: 'source', modified: false })}
       remove={id => void library.remove(id).then(refresh).catch(report)} importFile={openFile}/>}
@@ -744,7 +793,7 @@ export default function App() {
         setNotice(undefined)
       }
     }}/>}
-    {dialog === 'guide' && <GuideDialog onClose={close}/>}
+    {dialog === 'guide' && <Suspense fallback={null}><WorkshopGuide onClose={close}/></Suspense>}
     {notice && <div className={'notice' + (notice.error ? ' error' : '')} role={notice.error ? 'alert' : 'status'}>
       {notice.error ? <AlertTriangle size={17}/> : <CheckCircle2 size={17}/>}<span>{notice.text}</span>
       <IconButton icon={X} size={15} label="关闭消息" onClick={() => setNotice(undefined)}/>

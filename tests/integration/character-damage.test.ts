@@ -184,7 +184,10 @@ describe('角色与魔法接触', () => {
     expect(game.gesture).toBeUndefined()
     expect(game.cast(false, aim)).toBe(false)
     advance(100)
-    const later = launch(11, origin, incoming, 64)
+    // 第一次爆炸已把角色推离原点，在新位置复测倒地期间的直击。
+    const { x, y, z } = game.actor.position
+    expect(x).toBeLessThan(0)
+    const later = launch(11, vec3(x, y + 1, z - 2), incoming, 64)
     advance(80)
     expect(game.health).toBe(0)
     expect(later.host.magic).toMatchObject({ explosions: 1, totalDamage: 0 })
@@ -262,7 +265,7 @@ describe('角色与魔法接触', () => {
     expect(host.magic?.totalDamage).toBe(loss)
   })
 
-  it('墙面挡住直击，只有进入爆炸半径的身体表面受到伤害', async () => {
+  it('墙面挡住直击、热量和冲击波，即使胶囊表面处于爆炸半径内', async () => {
     await enter(defaultLoadout, {
       props: [], obstacles: [{ x: 0, z: 3, halfX: 1, halfZ: .15, height: 2 }],
     })
@@ -271,12 +274,14 @@ describe('角色与魔法接触', () => {
     expect(game.health).toBe(100)
     first.host.clearCast()
     launch(2, vec3(0, 1, 1), incoming, 64)
-    const frame = untilHit()
+    for (let i = 0; i < 20 && !game.frame.magic?.explosions; i++) game.step()
+    const frame = game.frame
     const explosion = frame.effects.find(e => e.type === 'explosion')!
     const distance = game.actor.position.z - explosion.position.z
     expect(distance).toBeGreaterThan(3)
-    expect(game.health).toBe(100 - Math.ceil(32 * (1 - (distance - .32) / 3)))
-    expect(game.notice?.message).toContain('范围爆炸')
+    expect(distance - .32).toBeLessThan(explosion.radius!)
+    expect(frame.magic?.physics?.pressureJ).toBe(0)
+    expect(game.health).toBe(100)
   })
 
   it('碰撞回调已满时仍结算附近的爆炸，清理后无残余伤害', async () => {

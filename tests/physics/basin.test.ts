@@ -1,0 +1,137 @@
+import { it, expect, afterEach } from 'vitest'
+import { vec3, type WorldFrame } from '../../src/contracts'
+import { createFieldWorld, type FieldWorld, type FieldOptions } from '../../src/world'
+import { liquidHeat } from '../../src/world/water-heat'
+import { measureTide, cases } from '../../src/app/tide'
+import { emit } from '../../src/bytecode'
+import { compile } from '../../src/compiler'
+import { createVM } from '../../src/vm'
+
+const ref={nx:8,nz:8,dx:.08,depthM:.2,rimM:.25,center:vec3(0,0,0),temperatureC:2}
+const probe=vec3(.04,.199,.04), origin=vec3(0,.9,0)
+let world:FieldWorld
+async function start(props:FieldOptions['props']=[],spec=ref) {
+  world=await createFieldWorld({basins:[spec],props,obstacles:[]})
+  return world.openCast({id:1,ground:true,origin,aim:probe,caster:()=>origin})
+}
+const first=(f:WorldFrame)=>f.basins![0]
+const energy=(f:WorldFrame)=>first(f).cells.reduce((s,c)=>s+c.heatJ,0)+first(f).pendingJ+
+  f.bodies.reduce((s,b)=>s+b.thermalJ!,0)+f.matter!.ambientJ+f.matter!.gasJ+f.matter!.gasWorkJ-f.matter!.impactJ
+afterEach(()=>{world?.dispose()})
+
+it('静水时四面受压，水位不自发漂移。控水术只能在可见、实际有水的位置执行',async()=>{
+  const host=await start()
+  const p=vec3(.02,.08,.03)
+  expect(host.call('level_at',[p])).toBeCloseTo(.2,10)
+  expect(host.call('pressure_at',[p])).toBeCloseTo(101325+.12*9810,6)
+  expect(host.call('pressure_at',[vec3(.39,.08,.03)])).toBe(101325)
+  expect(host.call('water_at',[p])).toBeCloseTo(.2,8)
+  expect(()=>host.call('chill_water',[vec3(.04,.21,.04),10n])).toThrow()
+  const behind=world.openCast({id:2,ground:true,origin:vec3(.6,.1,0),aim:p,caster:()=>origin})
+  expect(()=>behind.call('chill_water',[p,20n])).toThrow(/遮挡/)
+  for(let i=0;i<100;i++)world.step()
+  expect(world.frame.panels!.map(w=>Math.abs(w.loadN!))).toEqual(Array(4).fill(expect.closeTo(.5*9810*.2**2*.64,4)))
+  expect(first(world.frame).spilledKg).toBe(0)
+  expect(first(world.frame).cells.every(c=>Math.abs(c.level-.2)<1e-10)).toBe(true)
+})
+
+it('抽热只降低一格焓，废热含压缩功，其他列仍流动，重新加热后冰面消失',async()=>{
+  const host=await start()
+  const prev=world.frame, initial=energy(prev)
+  expect(host.quoteMatter!('chill_water',[probe,1280n])).toBe(1280)
+  expect(host.call('water_temp_at',[probe])).toBeCloseTo(2)
+  expect(host.call('chill_water',[probe,1280n])).toBe(81920)
+  const frozen=world.step()
+  const c=first(frozen).cells[36]
+  expect(first(prev).cells[36].iceM).toBe(0)
+  expect(c.iceM).toBeGreaterThan(.03)
+  expect(first(frozen).cells.filter(s=>s.iceM>.001)).toHaveLength(1)
+  expect(host.call('ice_at',[probe])).toBeCloseTo(c.iceM,7)
+  expect(host.call('water_at',[probe])).toBeCloseTo(.2-.917*c.iceM,6)
+  expect(energy(frozen)).toBeCloseTo(initial+1280*16,5)
+  host.call('heat_water',[probe,5120n])
+  const melted=world.step()
+  expect(host.call('ice_at',[probe])).toBe(0)
+  expect(energy(melted)).toBeCloseTo(initial+(1280+5120)*16,5)
+  expect(first(frozen).cells[36].iceM).toBe(c.iceM)
+  world.reset()
+  expect(first(world.frame).spilledKg).toBe(0)
+  expect(energy(world.frame)).toBeCloseTo(initial,6)
+})
+
+it('制冷法力不足，指令原子拒付',async()=>{
+  const host=await start()
+  const build=compile('spell Test() { mana_limit(50); chill_water(vec3(0, 0.19, 0), 51); }')
+  const vm=createVM(emit(build.ir!),host)
+  vm.start()
+  vm.tick([])
+  expect(vm.inspect().trap?.code).toBe('MANA_LIMIT')
+  expect(vm.inspect().mana).toBe(50)
+  expect(host.matter!.extractedJ??0).toBe(0)
+  expect(first(world.step()).cells.every(c=>c.iceM===0)).toBe(true)
+})
+
+it('融水入槽后转移真实质量、体积与焓，旧来源不再重复渲染',async()=>{
+  await start([{shape:'Ice',role:'test',position:vec3(0,.35,0),massKg:.25,size:.03,heatJ:liquidHeat(.25,50)}])
+  const initial=energy(world.frame)
+  for(let i=0;i<65;i++) world.step()
+  const f=world.frame
+  expect(first(f).capturedKg).toBeCloseTo(.25,7)
+  expect(first(f).meanLevel).toBeCloseTo(.2+.00025/.4096,8)
+  expect(f.bodies).toHaveLength(0)
+  expect(f.water).toHaveLength(0)
+  expect(energy(f)).toBeCloseTo(initial,3)
+})
+
+it('局部供热可汽化水柱，蒸汽与余水不重复计量',async()=>{
+  const host=await start()
+  const initial=energy(world.frame)
+  host.call('heat_water',[probe,32768n])
+  // 1.28 kg at 2°C needs 524339.2 J just to reach saturation.
+  expect(world.step().matter!.escapedSteamKg).toBe(0)
+  host.call('heat_water',[probe,100n])
+  const f=world.step()
+  expect(f.matter!.escapedSteamKg).toBeGreaterThan(0)
+  expect(first(f).cells.reduce((s,c)=>s+c.kg,0)+f.matter!.escapedSteamKg).toBeCloseTo(81.92,8)
+  expect(energy(f)).toBeCloseTo(initial+32868*16,4)
+})
+
+it('排水量与实际球缺体积一致，密度较小的试件在水面达到浮力平衡',async()=>{
+  const a=await measureTide(cases.rise)
+  expect(a.spill).toBe(-1)
+  expect(a.levelError).toBeLessThan(1e-8)
+  expect(a.frames.at(-1)!.displacement).toBeCloseTo(4/3*Math.PI*.085**3,9)
+  const light=await measureTide({...cases.rise,kg:1,drop:8})
+  const last=light.frames.slice(-40)
+  expect(last.reduce((s,f)=>s+f.thrust,0)/last.length).toBeCloseTo(9.81,0)
+  expect(light.frames.at(-1)!.y).toBeGreaterThan(.19)
+})
+
+it('越沿水团在槽外继续流动，累计外流与水位变化逐帧闭合',async()=>{
+  const t=await measureTide(cases.spill)
+  expect(t.contact).toBeGreaterThan(0)
+  expect(t.spill).toBeGreaterThan(t.contact)
+  expect(t.frames[t.high].tank.meanLevel).toBeGreaterThan(.23)
+  expect(t.frames.at(-1)!.outside).toBeGreaterThan(.9)
+  expect(t.frames.some(f=>f.drops.some(d=>d.y<.15))).toBe(true)
+  expect(t.errorKg).toBeLessThan(1e-7)
+  expect(t.levelError).toBeLessThan(1e-8)
+},15000)
+
+it('单侧破口形成横流，拖带最初水平静止的浮球',async()=>{
+  const host=await start([{role:'test',shape:'Stone',material:'Wood',massKg:.51,
+    size:.062,position:vec3(0,.2,0)}])
+  for (let i=0;i<30;i++) world.step()
+  expect(Math.abs(world.frame.bodies[0].velocity.x)).toBeLessThan(.002)
+  host.call('breach',[vec3(.33,.15,0),400n])
+  for(let i=0;i<24;i++) world.step()
+  expect(first(world.frame).spilledKg).toBeGreaterThan(0)
+  expect(world.frame.bodies[0].position.x).toBeGreaterThan(.005)
+  expect(world.frame.bodies[0].velocity.x).toBeGreaterThan(.03)
+})
+
+it('不允许重叠、分数格、超预算网格或超出槽沿的初始水量',async()=>{
+  for(const basins of [[ref,ref],[{...ref,nx:2.5}],[{...ref,nx:64}],[{...ref,depthM:.26}]]){
+    await expect(createFieldWorld({basins,props:[],obstacles:[]})).rejects.toThrow()
+  }
+})

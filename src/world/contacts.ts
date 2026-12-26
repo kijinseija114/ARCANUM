@@ -6,23 +6,33 @@ import type { WorldEffect } from '../contracts/world'
 import { sceneRole, type Body } from './arena'
 import { copy } from './guards'
 import { damageable } from './magic'
+import { substance } from './enthalpy'
 
 const MAX_EVENTS = DEFAULT_BUDGET.events
 const STILL = { x: 0, y: 0, z: 0 }
 interface Pair { a: Body; b: Body }
 
 // A thin heightfield can fall entirely between two successive poses, even
-// with CCD enabled. Clamp fast summons to the first surface on their solved
+// with CCD enabled. Clamp fast objects to the first surface on their solved
 // path. Rapier still owns the contact, rebound and single collision event.
-export function sweepTerrain(world: RAPIER.World, floor: Body, summons: Iterable<Body>) {
+export function sweepTerrain(world: RAPIER.World, floor: Body, bodies: Iterable<Body>) {
   let moved = false
-  for (const body of summons) {
+  for (const body of bodies) {
+    if(!body.dynamic || body.flowing || body.rigid.isSleeping()) continue
     const p = body.position, q = body.rigid.translation()
     const x = q.x - p.x, y = q.y - p.y, z = q.z - p.z
     if (x * x + y * y + z * z < body.size ** 2) continue
     const hit = floor.collider.castShape(STILL, body.collider.shape, p, body.rigid.rotation(), { x, y, z }, 0, 1, false)
     if (!hit || !(hit.time_of_impact > 0 && hit.time_of_impact < 1)) continue
     const t = hit.time_of_impact
+    // A swept fall ends at the first surface. The part of the descent
+    // removed by the projection must not fund impact heat or rebound.
+    const rise=(t-1)*y, v=body.rigid.linvel()
+    if (rise>0 && v.y<0 && body.rigid.gravityScale()>0) {
+      const speed=Math.sqrt(Math.max(0,v.y*v.y-2*9.81*body.rigid.gravityScale()*rise))
+      body.rigid.setLinvel({x:v.x,y:-speed,z:v.z},true)
+      body.incoming={...body.incoming,y:Math.max(body.incoming.y,-speed)}
+    }
     body.rigid.setTranslation({ x: p.x + t * x, y: p.y + t * y, z: p.z + t * z }, true)
     moved = true
   }
@@ -55,18 +65,20 @@ function contact(world: RAPIER.World, a: Body, b: Body): CollisionEvent {
     }
   }
   const v = a.incoming, u = b.incoming
-  const speed = Math.abs((v.x - u.x) * normal.x + (v.y - u.y) * normal.y + (v.z - u.z) * normal.z)
+  // The normal points from b toward a. Separating contacts do no impact damage.
+  const speed = Math.max(0, (u.x - v.x) * normal.x + (u.y - v.y) * normal.y + (u.z - v.z) * normal.z)
   return { kind: 'CollisionEvent', entity: a.handle, other: b.handle, point, normal, speed }
 }
 
 export function collectContacts(world: RAPIER.World, queue: RAPIER.EventQueue, colliders: Map<number, Body>,
-  strike: (source: Body, target: Body, event: CollisionEvent) => void) {
+  strike: (source: Body, target: Body, event: CollisionEvent) => void,
+  impact?: (a: Body, b: Body, speed: number) => void) {
   const pairs: Pair[] = []
   // Keep at most one impact per summon independently of the VM callback cap.
   // Simultaneous starts prefer a damageable target, then the lowest handle.
   const shots = new Map<Body, { target: Body; event?: CollisionEvent }>()
   const consider = (source: Body, target: Body) => {
-    if (source.role !== 'summoned' || (!source.charge && !damageable(target))) return
+    if (!source.conjured || (source.shape !== 'Plasma' && !source.charge && !damageable(target))) return
     const old = shots.get(source)?.target
     if (!old || (damageable(old) !== damageable(target) ? damageable(target) : target.handle.id < old.handle.id)) {
       shots.set(source, { target })
@@ -76,43 +88,42 @@ export function collectContacts(world: RAPIER.World, queue: RAPIER.EventQueue, c
   queue.drainCollisionEvents((first, second, started) => {
     if (!started) return
     let a = colliders.get(first), b = colliders.get(second)
-    if (!a || !b || (!a.dynamic && !b.dynamic)) return
+    // A flowing sample's rigid body is only its aggregate spell handle.
+    // Its individual parcels own all contacts, including impacts at height.
+    if (!a || !b || a.flowing || b.flowing || (!a.dynamic && !b.dynamic)) return
     if (!a.dynamic || (b.dynamic && a.handle.id > b.handle.id)) [a, b] = [b, a]
     // Don't wake a spell for six initially resting props touching the floor.
     if (a.role === 'test' && b.role === 'floor' && Math.abs(a.incoming.y) < 0.25) return
     consider(a, b)
     consider(b, a)
 
-    // Rapier may enumerate contacts in any order. Retain only the first bounded
-    // set in stable entity-ID order before allocating any VM event objects.
-    let lo = 0, hi = pairs.length
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1
-      const p = pairs[mid]
-      const comparison = (p.a.handle.id - a.handle.id) || (p.b.handle.id - b.handle.id)
-      if (!comparison) return
-      if (comparison < 0) lo = mid + 1
-      else hi = mid
-    }
-    total += sceneRole(b.role) ? 2 : 1
-    if (lo >= MAX_EVENTS) return
-    pairs.splice(lo, 0, { a, b })
-    if (pairs.length > MAX_EVENTS) pairs.pop()
+    pairs.push({ a, b })
   })
 
   const collisions: CollisionEvent[] = []
   const impacts: WorldEffect[] = []
-  for (const { a, b } of pairs) {
+  pairs.sort((x, y) => x.a.handle.id - y.a.handle.id || x.b.handle.id - y.b.handle.id)
+  let previous: Pair | undefined, capped = false
+  for (const pair of pairs) {
+    const { a, b } = pair
+    if (previous?.a === a && previous.b === b) continue
+    previous = pair
     const mirrored = sceneRole(b.role)
-    if (collisions.length + (mirrored ? 2 : 1) > MAX_EVENTS) break
+    total += mirrored ? 2 : 1
+    capped ||= total > MAX_EVENTS
+    // The VM queue can overflow without insulating physical objects from damage.
+    if (capped && (!impact || !substance(a.material) || !substance(b.material))) continue
     const event = contact(world, a, b)
+    impact?.(a, b, event.speed)
+    if (capped) continue
     const first = shots.get(a), second = shots.get(b)
     if (first?.target === b) first.event = event
-    if (second?.target === a) second.event = event
     collisions.push(event)
     if (mirrored) {
       const n = event.normal
-      collisions.push({ ...event, entity: b.handle, other: a.handle, normal: vec3(-n.x, -n.y, -n.z) })
+      const reverse = { ...event, entity: b.handle, other: a.handle, normal: vec3(-n.x, -n.y, -n.z) }
+      if (second?.target === a) second.event = reverse
+      collisions.push(reverse)
     }
     if (event.speed >= 0.5) {
       impacts.push({

@@ -78,7 +78,7 @@ export function createPaths(scene: T.Scene, low: boolean) {
     dirty = true
     let count = 0
     for (const b of frame.bodies) {
-      if (b.role !== 'summoned') continue
+      if (b.role !== 'summoned' || b.fragment || b.flowing) continue
       if (++count > MAX_BODIES) break
       const { id, generation } = b.handle
       let path = active.get(id)
@@ -108,9 +108,11 @@ export function createPaths(scene: T.Scene, low: boolean) {
       const { xyz, colors, body } = trace
       if (trace.count < 2) return
       const age = (last - trace.last) / 19
-      const bright = body.shape === 'Shard' || body.shape === 'Light'
-      const width = Math.min(.32, body.size * (bright ? 1.34 : .64))
-      const span = bright ? SAMPLES : 21
+      const plasma = body.shape === 'Plasma'
+      const bright = body.shape === 'Shard' || body.shape === 'Light' || plasma
+      const width = plasma ? .065 + Math.min(.13, Math.sqrt(body.thermalJ ?? 0) * .003)
+        : Math.min(.32, body.size * (bright ? 1.34 : .64))
+      const span = plasma ? 10 : bright ? SAMPLES : 21
       const end = Math.min(trace.count, span) - 1
       let distance = 0, previous = trace.index(0)
       for (let i = 0; ; i = Math.min(end, i + stride)) {

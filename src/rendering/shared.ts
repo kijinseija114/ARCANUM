@@ -2,7 +2,8 @@ import * as T from 'three'
 
 export const TAU = Math.PI * 2
 export const STEP = 1 / 60
-export const MAX_BODIES = 528
+// 512 live summons, 96 physical fragments and the ambient arena props.
+export const MAX_BODIES = 512 + 96 + 16
 export const DISC = 6.42
 
 export const reducedMotion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')
@@ -60,9 +61,11 @@ function makeNoise() {
 }
 
 export function sharedUniforms() {
+  const seconds = { value: 0 }
   return {
     uNoise: { value: makeNoise() },
-    uTime: { value: 0 },
+    uTime: seconds,
+    simSeconds: seconds,
     uClock: { value: 0 },
     uScale: { value: 400 },
     uCast: { value: 0 },

@@ -247,7 +247,7 @@ function hat(g: Atelier, head: number, pendant: number) {
   g.star(pendant, aqua, [-.277, 1.903, .1], .013, .024, .007, luminous, .69)
 }
 
-function wizardHat(g: Atelier, head: number, pendant: number) {
+export function wizardHat(g: Atelier, head: number, pendant: number) {
   const velvet = 0x512c82, violet = 0x884aba
   const n = g.low ? 32 : 48
   const brim = (u: number, r: number, lift = 0): Point => {
@@ -293,7 +293,7 @@ function wizardHat(g: Atelier, head: number, pendant: number) {
   g.star(pendant, ice, [-.277, 1.903, .092], .028, .048, .016, luminous, .62)
 }
 
-function wingedHelm(g: Atelier, head: number) {
+export function wingedHelm(g: Atelier, head: number) {
   const n = g.low ? 16 : 24
   g.loft(head, u => cos(8 * tau * u) > .5 ? silver : steel, [
     [1.679, .171, .19, 0, .021], [1.732, .169, .19, 0, .021], [1.8, .146, .16, 0, .026],

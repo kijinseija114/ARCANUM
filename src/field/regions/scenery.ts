@@ -1,8 +1,10 @@
 import * as T from 'three'
+import type {WorldFrame} from '../../contracts'
 import { regionEdge, regions, type District } from '../atlas/routes'
 import { Masonry } from '../village/geometry'
 import { dice } from '../village/paint'
 import type { Daylight } from '../village/daylight'
+import type {Breeze} from '../village/breeze'
 import { addLanterns } from './lanterns'
 import { addSurface } from './surface'
 import { parquet } from './imperial/floor'
@@ -41,20 +43,20 @@ function addModel(root: T.Group, model: RegionModel, low: boolean, sight?: Scene
     const mesh = m.mesh(material)
     shaft.add(mesh)
     mesh.castShadow = !model.room
-    return (t: number) => animate(mesh, t)
+    return (t: number,frame?:WorldFrame) => animate(mesh,t,frame)
   })
   return { clock,lamp,parts }
 }
 
-export function addDistrict(root: T.Group, id: District, model: RegionModel, low: boolean, sight?: ScenerySight) {
+export function addDistrict(root: T.Group, id: District, model: RegionModel, low: boolean, breeze:Breeze, sight?: ScenerySight) {
   if (model.room) {
     parquet(root,model,model.room,low)
     const { clock,lamp,parts } = addModel(root,model,low,sight)
     const warm = new T.Color(0xffe5cf)
-    return (time: number, fog: T.FogExp2, reduced: boolean, light: Daylight) => {
+    return (time: number, fog: T.FogExp2, reduced: boolean, light: Daylight,frame?:WorldFrame) => {
       clock.value = reduced ? 0 : time
       lamp.value = .48 + light.uLamp.value*.38
-      parts?.forEach(update => update(clock.value))
+      parts?.forEach(update => update(clock.value,frame))
       light.uAmbient.value.lerp(warm,.68)
       fog.density = .006
       fog.color.set(0xa86f63)
@@ -88,18 +90,21 @@ export function addDistrict(root: T.Group, id: District, model: RegionModel, low
   const dust = new T.Points(motes, new T.ShaderMaterial({
     transparent: true, depthWrite: false,
     uniforms: {
-      clock, radius: { value: radius }, color: { value: new T.Color(color) }, velocity: { value: new T.Vector2(speed,rise) },
+      clock, travel:breeze.travel, radius: { value: radius }, color: { value: new T.Color(color) }, velocity: { value: new T.Vector2(speed,rise) },
     },
     vertexShader: /* glsl */`
       uniform float clock;
       uniform float radius;
-      uniform vec2 velocity;
+      uniform vec2 velocity,travel;
       varying float alpha;
       void main() {
         float a=position.z*91.+clock*.81;
         vec3 p=position*vec3(2.*radius,9.,2.*radius)-vec3(radius,0.,radius);
-        p.xy+=clock*velocity*(.63+position.z*.74)+vec2(sin(a)*.48,cos(a*.9)*.29);
-        p.xy=mod(p.xy+vec2(radius,0.),vec2(2.*radius,9.))-vec2(radius,0.);
+        p.xz+=travel*min(1.,velocity.x*1.7);
+        p.y+=clock*velocity.y*(.63+position.z*.74);
+        p.xy+=vec2(sin(a)*.24,cos(a*.9)*.29);
+        p.xz=mod(p.xz+radius,2.*radius)-radius;
+        p.y=mod(p.y,9.);
         vec4 eye=modelViewMatrix*vec4(p,1.);
         gl_Position=projectionMatrix*eye;
         gl_PointSize=clamp(24./max(1.,-eye.z),1.5,5.);
@@ -119,10 +124,10 @@ export function addDistrict(root: T.Group, id: District, model: RegionModel, low
   const haze = new T.Color(regions[id].color)
   let last = -1
   const direction = new T.Vector3()
-  return (time: number, fog: T.FogExp2, reduced: boolean, light: Daylight) => {
+  return (time: number, fog: T.FogExp2, reduced: boolean, light: Daylight,frame?:WorldFrame) => {
     clock.value = reduced ? 0 : time
     lamp.value = light.uLamp.value
-    parts?.forEach(update => update(clock.value))
+    parts?.forEach(update => update(clock.value,frame))
     const daylight = light.uDay.value
     shade.material.opacity = .09 + .22 * light.uDirect.value
     direction.copy(light.uKey.value)

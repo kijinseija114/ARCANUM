@@ -3,6 +3,9 @@ import type { SceneBody, Vec3, WorldFrame } from '../contracts'
 import type { Landmark } from './journey'
 import { contour } from './regions/contour'
 import { flat, type Height } from './regions/height'
+import { lanternGlass } from './lantern'
+import { freightCrate, veinedStone, woodLoad } from './cargo'
+import { halfHeight, villageSurface } from '../rendering/surface'
 
 export interface Preview {
   point: Vec3
@@ -125,12 +128,16 @@ export function createRelics(scene: T.Scene) {
   const site = ornament('site'), ghost = ornament('preview'), lock = ornament('lock')
   const guide = ornament('guide'), shine = ornament('shine')
   const plane = new T.PlaneGeometry(2, 2)
-  const stand = standMesh(), jewel = gemstone()
+  const stand = standMesh(), jewel = gemstone(), glass=lanternGlass()
   const halo = new T.TorusGeometry(.54, .015, 5, 40)
-  const cube = new T.BoxGeometry(), stone = new T.DodecahedronGeometry(.5)
+  const cube = freightCrate(), stone = veinedStone()
+  const block = new T.BoxGeometry()
+  block.setAttribute('color', new T.Float32BufferAttribute(
+    new Float32Array(block.getAttribute('position').count * 3).fill(1), 3))
   const pedestal = new T.MeshBasicMaterial({ vertexColors: true, side: T.DoubleSide })
   const brass = new T.MeshBasicMaterial({ color: 0xffd78f })
   const materials = new Set<T.Material>([pedestal, brass])
+  const packing={logs:woodLoad('logs',pedestal),slats:woodLoad('slats',pedestal),straw:woodLoad('straw',pedestal)}
   function disc(map: T.Texture, radius: number, additive = true) {
     const mat = new T.MeshBasicMaterial({
       map, transparent: true, depthWrite: false, side: T.DoubleSide,
@@ -165,37 +172,56 @@ export function createRelics(scene: T.Scene) {
     root.add(standBody, gem, ring)
     const glow = sprite(shine, 2.8, true)
     const spot = disc(shine, 1.3)
-    return { standBody, gem, ring, glow, spot }
+    return { standBody, gem, ring, glow, spot, surface: villageSurface(mat) }
   })
-  const props = Array.from({ length: 4 }, () => {
-    const mat = new T.MeshStandardMaterial({ roughness: .5, flatShading: true })
+  function prop() {
+    const mat = new T.MeshStandardMaterial({ roughness: .65, flatShading: true, vertexColors: true })
     materials.add(mat)
     const body = new T.Mesh<T.BufferGeometry, T.MeshStandardMaterial>(cube, mat)
     root.add(body)
     const shadow = disc(shine, .95, false)
     shadow.material.color.setHex(0x2b2254)
     shadow.material.opacity = .85
-    return { body, shadow }
-  })
-  const marks = Array.from({ length: 3 }, () => ({
+    return { body, shadow, surface: villageSurface(mat) }
+  }
+  const props = Array.from({ length: 4 }, prop)
+  const marks = Array.from({ length: 5 }, () => ({
     ground: disc(site, 1.85), marker: sprite(guide, .55), arch: disc(ghost, 2.3),
   }))
-  function lantern(b: SceneBody, i: number, done: boolean, time: number) {
+  function lantern(b: SceneBody, i: number, done: boolean, time: number,height: Height) {
     const { standBody, gem, ring, glow, spot } = pool[i]
     const { x, y, z } = b.position
-    const free = b.role === 'focus'
-    const tint = done ? 0xffad34 : free ? 0xb698ff : 0x49dfff
+    if(b.role==='focus' && b.shape==='Crystal') {
+      const {r,g,b:blue}=b.color
+      standBody.visible=ring.visible=false
+      gem.visible=glow.visible=spot.visible=true
+      gem.geometry=glass
+      gem.position.copy(b.position)
+      gem.scale.setScalar(b.size)
+      gem.quaternion.copy(b.rotation)
+      gem.material.color.setRGB(r,g,blue,T.SRGBColorSpace)
+      glow.position.copy(gem.position)
+      glow.material.color.copy(gem.material.color)
+      glow.material.opacity=.39
+      glow.scale.setScalar(b.size*5.1)
+      spot.position.set(x,height(x,z)+.02,z)
+      spot.material.color.copy(gem.material.color)
+      spot.material.opacity=.17
+      return
+    }
+    const tint = done ? 0xffad34 : 0x49dfff
     const pulse = Math.sin(time * 2.4 + i)
-    standBody.visible = !free
+    gem.geometry=jewel
+    standBody.visible = true
     standBody.position.set(x, 0, z)
     gem.visible = ring.visible = glow.visible = spot.visible = true
     gem.position.set(x, y + .049 * pulse, z)
-    gem.rotation.y = time * 1.37 + i
-    gem.scale.setScalar(free ? 1.32 : 1)
+    gem.rotation.set(0,time*1.37+i,0)
+    gem.scale.setScalar(1)
     gem.material.color.setHex(tint).multiplyScalar(done ? 2.85 : 1.8)
     ring.position.copy(gem.position)
     ring.rotation.set(.42 + .24 * pulse, time * .92 + i * 1.31, .24)
-    ring.scale.setScalar(free ? 1.37 : 1)
+    ring.scale.setScalar(1)
     glow.position.copy(gem.position)
     spot.position.set(x, .024, z)
     spot.material.color.setHex(tint)
@@ -210,20 +236,35 @@ export function createRelics(scene: T.Scene) {
       let gems = 0, tests = 0
       cursor.visible = false
       for (const b of frame.bodies) {
-        if (b.role === 'summoned') continue
+        if (b.role === 'summoned' || b.role === 'debris' || b.fragment || b.flowing) continue
         if (b.role === 'test') {
-          const { body, shadow } = props[tests++]
+          if (tests === props.length) props.push(prop())
+          const { body, shadow, surface } = props[tests++]
           body.visible = shadow.visible = true
-          body.geometry = b.shape === 'Cube' ? cube : stone
+          const wood = b.material === 'Wood' || (!b.material && b.shape === 'Cube')
+          body.geometry = b.shape === 'Stone' ? stone : wood ? b.packing?packing[b.packing]:cube : block
+          body.material.side=b.packing?T.DoubleSide:T.FrontSide
           body.position.copy(b.position)
           body.quaternion.copy(b.rotation)
-          body.material.color.setHex(b.shape === 'Cube' ? 0xcea767 : 0x716787)
-          body.scale.setScalar(b.size * 2)
-          shadow.position.set(b.position.x, .02, b.position.z)
-          shadow.material.opacity = Math.min(.85, .52 / Math.max(.1, b.position.y))
+          const cargo = objectives.find(m => m.kind === 'cargo' && m.prop?.handle.id === b.handle.id)
+          const metal = b.material === 'Metal'
+          const tint = b.material === 'Ice' ? 0x97e4ff : metal ? 0xadbacc : b.material === 'Glass' ? 0x99d4ed : 0xffffff
+          body.material.color.setHex(cargo?.done ? 0x76ffed : tint)
+          if(wood)body.material.color.multiplyScalar(.6+.4*(b.airFraction??1))
+          body.material.metalness = metal ? .68 : .04
+          body.material.roughness = body.geometry === block ? .17 : .65
+          body.material.emissive.setHex(cargo?.done ? 0x157856 : 0)
+          surface(b, frame.tick)
+          body.scale.set(b.size * 2, halfHeight(b) * 2, b.size * 2)
+          const floor=height(b.position.x,b.position.z)
+          const lift=Math.max(0,b.position.y-floor-halfHeight(b))
+          shadow.position.set(b.position.x,floor+.018,b.position.z)
+          shadow.scale.setScalar(b.size*(wood?4.2:3.45)+lift*.37)
+          shadow.material.opacity = .92/(1+2.4*lift)
         } else {
           const done = objectives.some(m => m.prop?.handle.id === b.handle.id && m.done)
-          lantern(b, gems++, done, time)
+          pool[gems].surface(b, frame.tick)
+          lantern(b, gems++, done, time,height)
         }
         if (aimed === b.handle.id && !preview) {
           cursor.visible = true
@@ -233,19 +274,30 @@ export function createRelics(scene: T.Scene) {
           cursor.material.rotation = time * .5
         }
       }
-      for (let i = gems; i < pool.length; i++) for (const part of Object.values(pool[i])) part.visible = false
+      for (let i = gems; i < pool.length; i++) {
+        const { standBody, gem, ring, glow, spot } = pool[i]
+        standBody.visible = gem.visible = ring.visible = glow.visible = spot.visible = false
+      }
       for (let i = tests; i < props.length; i++) props[i].body.visible = props[i].shadow.visible = false
       for (let i = 0; i < marks.length; i++) {
         const { ground, marker, arch } = marks[i]
         const m = objectives[i]
         marker.visible = !!m?.primary
-        ground.visible = !!m && m.kind !== 'lantern' && !m.done
+        ground.visible = !!m && m.kind !== 'lantern' && m.kind !== 'cargo' && !m.done
         arch.visible = !!m && m.kind === 'gate' && !m.done
         if (!m) continue
         const { x, y, z } = m.position
         const pulse = Math.sin(time * 2.8 + i)
+        // Leave the dial and vent clear. The pad still has its ground ring.
+        const chamber = (m.kind === 'pad' || m.kind === 'cargo') && frame.chambers?.find(c =>
+          Math.abs(c.center.x - x) <= c.half.x && Math.abs(c.center.z - z) <= c.half.z)
         marker.material.color.setHex(m.mode === 'staff' ? 0xa0efff : 0xffe699)
-        marker.position.set(x, y + (m.kind === 'lantern' ? 1.13 : m.kind === 'gate' ? 3.95 : 1.14) + .065 * pulse, z)
+        if (chamber && m.kind === 'pad') marker.visible = false
+        marker.scale.setScalar(chamber ? .36 : .55)
+        if (chamber) {
+          const { center, half } = chamber
+          marker.position.set(center.x - half.x, center.y + half.y + .31 + .04 * pulse, center.z)
+        } else marker.position.set(x, y + (m.kind === 'lantern' ? 1.13 : m.kind === 'gate' ? 3.95 : 1.14) + .065 * pulse, z)
         ground.position.set(x, .029, z)
         ground.rotation.z = time * .17
         ground.scale.setScalar(m.kind === 'altar' ? 2.92 : 1.91)
@@ -275,7 +327,7 @@ export function createRelics(scene: T.Scene) {
     dispose() {
       root.removeFromParent()
       landscape.dispose()
-      for (const obj of [site, ghost, lock, guide, shine, plane, stand, jewel, halo, cube, stone, ...materials]) obj.dispose()
+      for (const obj of [site, ghost, lock, guide, shine, plane, stand, jewel, glass, halo, cube, stone, block, ...Object.values(packing), ...materials]) obj.dispose()
     },
   }
 }

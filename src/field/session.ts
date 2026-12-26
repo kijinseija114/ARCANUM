@@ -1,3 +1,9 @@
+import { breathingAir } from './exposure'
+import { packCommons, rites } from './commonsSpells'
+import {packTouch, type TouchBook} from './touchSpells'
+import { TravelWorlds } from './travelWorlds'
+import { arrival as fordArrival } from './objectives/crossing'
+import { riverArrival } from './objectives/river'
 import { LanguageClient } from '../ide/language-service/client'
 import type { RevisionActions } from '../app/commissionRevisions'
 import type { AttemptSummary, Interruption } from './commissionRun'
@@ -7,8 +13,11 @@ import { crossing, readExplored, regions, route, saveExplored, type RegionId } f
 import { chances, VillageClock } from './calendar'
 import { defaultLoadout, type Loadout, readLoadout, writeLoadout } from './equipment'
 import { Expedition } from './expedition'
-import { packBook, type Inscription, type WorkshopSpell } from './grimoire'
+import { packAirplay, packBook, packFirewatch, packSalvage, packSteam, packCrossing, packBridge, packSmoke, packRiver, type Inscription, type WorkshopSpell } from './grimoire'
+import { prepareSmoke } from './objectives/smoke'
 import { FieldInput } from './input'
+import { contactKey } from './hand'
+import { HandGuide } from './handGuide'
 import { chapters, fieldOptions, freeIndex, readMedals, writeMedals } from './journey'
 import { facing, horizontal, STEP, type Terrain } from './motion'
 import { loadRegion } from './regions'
@@ -17,6 +26,19 @@ import { Footpaths, type Corner } from './regions/imperial/navigation'
 import type { Obstacle } from './village/map'
 import { createScenery, villageContext } from './scene'
 import { Bells } from './sound'
+import type { Vec3, WorldFrame } from '../contracts'
+
+function indoorAir(frame: WorldFrame, feet: Vec3) {
+  const volumes = frame.air
+  if (!volumes?.length) return
+  const sample = breathingAir(frame,feet)
+  if (!sample) return
+  const controls = (frame.panels ?? []).filter(p => p.part === 'door' || p.part === 'window')
+    .map(p => ({ name: p.part === 'door' ? '南门' : p.center.x < 0 ? '西窗' : '东窗',
+      point: p.center, open: p.open, broken: p.broken })).sort((a,b) => a.point.x-b.point.x)
+  return { controls, sealed: sample.sealed, pressure: Math.round(sample.pressurePa-101325),
+    oxygen: (100*sample.oxygen).toFixed(1), steam: (1000*volumes.reduce((s,c) => s+c.steamKg,0)).toFixed(1) }
+}
 
 export type FieldState = ReturnType<VillageSession['snapshot']>
 interface Transition {
@@ -26,7 +48,7 @@ interface Transition {
   address?: string
 }
 const initialMedals = () => {
-  try { return readMedals(localStorage) } catch { return chapters.slice(0, -1).map(() => false) }
+  try { return readMedals(localStorage) } catch { return chapters.slice(0, freeIndex).map(() => false) }
 }
 const initialLoadout = () => {
   try { return readLoadout(localStorage) } catch { return defaultLoadout }
@@ -40,6 +62,7 @@ export class VillageSession {
   readonly medals = initialMedals()
   readonly bells = new Bells()
   private readonly clock = VillageClock.load()
+  private readonly handGuide = new HandGuide()
   private unsavedSteps = 0
   private loadout = initialLoadout()
   private region: RegionId = 'village'
@@ -51,8 +74,33 @@ export class VillageSession {
   private routeLine: readonly Corner[] = []
   private readonly explored = initialRegions()
   private destination?: RegionId
-  book: Inscription[] = []
+  private travelBook: Inscription[] = []
+  private salvageBook: Inscription[] = []
+  private fireBook: Inscription[] = []
+  private steamBook: Inscription[] = []
+  private airBook: Inscription[] = []
+  private smokeBook: Inscription[] = []
+  private bridgeBook: Inscription[] = []
+  private crossingBook: Inscription[] = []
+  private riverBook: Inscription[] = []
+  commonsBook:Inscription[] = []
+  private hands:TouchBook=new Map()
+  get book() { return this.input?.game.book ?? this.travelBook }
+  private bookFor(chapter: number) {
+    if (chapters[chapter].id === 'smoke') return this.smokeBook
+    if (chapters[chapter].id === 'bridge') return this.bridgeBook
+    if (chapters[chapter].id === 'crossing') return this.crossingBook
+    if (chapters[chapter].id === 'river') return this.riverBook
+    if (chapters[chapter].id === 'airplay') return this.airBook
+    if (chapters[chapter].id === 'steam') return this.steamBook
+    if (chapters[chapter].id === 'firewatch') return this.fireBook
+    return chapters[chapter].id === 'salvage' ? this.salvageBook : this.travelBook
+  }
+  recommended(chapter: number) {
+    return this.bookFor(chapter)[chapters[chapter].slot]
+  }
   input!: FieldInput
+  private readonly regions = new TravelWorlds()
   private service?: LanguageClient
   private raf = 0
   private prev = 0
@@ -96,7 +144,22 @@ export class VillageSession {
       this.context = context
       this.scenery = createScenery(this.canvas, context, recovering, this.clock)
       this.service = new LanguageClient(() => {})
-      this.book = await packBook(this.service, workshop)
+      this.travelBook = await packBook(this.service, workshop)
+      if (this.stopped) return
+      this.salvageBook = await packSalvage(this.service, this.travelBook)
+      if (this.stopped) return
+      this.fireBook = await packFirewatch(this.service, this.salvageBook)
+      if (this.stopped) return
+      this.steamBook = await packSteam(this.service, this.travelBook)
+      if (this.stopped) return
+      this.airBook = await packAirplay(this.service, this.travelBook)
+      this.smokeBook = await packSmoke(this.service, this.airBook)
+      this.bridgeBook = await packBridge(this.service, this.travelBook)
+      this.crossingBook = await packCrossing(this.service,this.travelBook)
+      this.riverBook = await packRiver(this.service,this.travelBook)
+      this.commonsBook=await packCommons(this.service)
+      if (this.stopped) return
+      this.hands=await packTouch(this.service)
       this.service.dispose()
       this.service = undefined
       if (this.stopped) return
@@ -108,21 +171,35 @@ export class VillageSession {
 
   snapshot() {
     const { game, panel, quiet, preview, rig } = this.input
+    const hand=this.input.hand,focus=this.input.direct?.focus
+    const basin=game.frame.basins?.[game.commons?2:0]
+    const hint=this.input.direct && !quiet ? this.handGuide.read(performance.now()/1000,this.input.direct.art,
+      focus,!!(game.gesture || game.notice && !game.notice.reading)) : undefined
     const { position, speed, yaw } = game.actor
     const circles = game.active.filter(c => c.ground).map(c => c.origin)
     circles.push(...game.prepared.map(c => c.origin))
     return {
+      hint,art:hand?.art,usingHand:!!hand?.enabled && !preview && !this.input.inspecting,charging:focus?.charging,
+      contact:contactKey(focus?.hit?.ref),surface:focus?.hit?.surface,
+      ice:basin?.cells.filter(c=>!c.broken && !c.flooded && c.iceM>=.001).length,
+      fire:game.frame.bodies.filter(b=>b.burning).length+(basin?.cells.filter(c=>c.oilBurning).length??0),
+      flow:basin?.cells.reduce((s,c)=>Math.max(s,Math.hypot(c.velocity?.x??0,c.velocity?.z??0)),0),
+      spring:game.commons?game.frame.basins?.[3]?.pipe?.opening:undefined,
+      breaks:basin?.iceBreaks,spill:game.frame.vessels?.[0]?.spilledOilKg,
+      transfer:game.frame.matter?.transferJ,draft:game.frame.matter?.draftJ,
+      venting:game.frame.jets?.length,flames:game.frame.matter?.fuelBurnedKg,
       region: this.region, explored: [...this.explored], destination: this.destination, walls: game.area.walls,
       room: this.room, door: doorway(this.doors, position), city: this.city, address: this.address, routeLine: this.routeLine,
+      roomAir: this.room ? indoorAir(game.frame, position) : undefined,
       tick: game.tick, sky: this.clock.read(), chapter: game.journey.index, progress: game.journey.read(game.frame),
       challenge: game.journey.destination, attemptId: game.attemptId, outcome: game.outcome, receiptFailed: this.receiptFailed,
       saveState: this.saveState,
       position, speed, yaw, facing: rig.yaw, marks: this.medals.slice(), panel, quiet, preview,
       loadout: game.loadout, stats: game.stats, equipError: game.equipError,
-      health: game.health, stamina: game.stamina, recovering: game.recovering, injury: game.notice?.injury,
+      exposure:game.exposure, health: game.health, stamina: game.stamina, recovering: game.recovering, injury: game.notice?.injury,
       mana: game.mana, available: game.available, cost: game.lastCost, title: game.lastTitle,
       total: game.spent, active: game.active.length, count: game.world.entityCount,
-      circles, prepared: game.prepared.length, slot: game.slot, spell: game.spell, notice: game.notice?.message, sound: this.bells.enabled,
+      circles, prepared: game.prepared.length, slot: game.slot, spell: game.spell, notice: this.input.direct && game.notice?.reading ? undefined : game.notice?.message, sound: this.bells.enabled,
       gesture: game.gesture ? (game.gesture.ground ? 'ground' : 'staff') : undefined,
       casting: game.gesture ? game.gesture.age / game.gesture.duration : 0,
     }
@@ -139,9 +216,24 @@ export class VillageSession {
     this.render(this.snapshot())
   }
 
+  toggleOpening(point: Vec3) {
+    const { game } = this.input
+    if (!game.world.operatePanel?.(point)) game.inform('走到对应门窗旁 2.3 米内，确保开口没有被挡住。', 2.5)
+    this.input.focus()
+    this.sync()
+  }
+
   sound() {
     try { this.bells.toggle() }
     catch { this.input.game.inform('此浏览器暂时无法播放音效。') }
+    this.input.focus()
+    this.sync()
+  }
+
+  castCommons(i:number) {
+    const {game,panel}=this.input
+    if(this.switching || panel || !game.commons || !this.commonsBook[i]) return
+    game.cast(false,{point:rites[i].point},false,this.commonsBook[i])
     this.input.focus()
     this.sync()
   }
@@ -288,17 +380,28 @@ export class VillageSession {
       const room = region.model?.room
       const returnTo = this.region === id && this.room && !room ? this.room.door : undefined
       if (this.stopped) return
-      const world = await createFieldWorld(fieldOptions(chapters[chapter], region.area))
-      if (this.stopped || request !== this.transition) { world.dispose(); return }
+      const free = chapter === freeIndex
       const previous = this.input?.game
+      const restarting = ending === 'retry' && free
+      const fresh = () => createFieldWorld(fieldOptions(chapters[chapter], region.area))
+      if (restarting) previous?.suspend(ending)
+      const world = free ? await this.regions.visit(room ? id + '/' + room.door.id : id, fresh, restarting) : await fresh()
+      if (chapters[chapter].id === 'smoke') {
+        try { await prepareSmoke(world, () => this.stopped || request !== this.transition) }
+        catch (error) { world.dispose(); throw error }
+      }
+      if (this.stopped || request !== this.transition) { if(!free)world.dispose(); return }
+
       const quiet = moving && this.input.quiet
+      const inspecting = restarting ? this.input.inspecting : undefined
       if (previous) {
         this.input.dispose()
-        previous.dispose(ending)
+        if (previous.journey.index !== freeIndex) previous.dispose(ending)
+        else if (!restarting) previous.suspend(ending)
       }
       const scenery = this.scenery
       try { scenery.enter(region) }
-      catch (error) { world.dispose(); throw error }
+      catch (error) { if(!free)world.dispose(); throw error }
       scenery.rig.area = region.area
       scenery.rig.reset()
       const present = {
@@ -312,9 +415,31 @@ export class VillageSession {
       }
       this.receiptFailed = false
       this.saveState = 'idle'
-      const arrival = room ? inside(room) : returnTo && outside(returnTo)
-      const game = new Expedition(world, chapter, this.book, present, slot, this.loadout, region.area, moving ? previous : undefined,
+      const arrival = room ? inside(room) : chapters[chapter].id === 'river' ? riverArrival : chapters[chapter].id === 'crossing'
+        ? fordArrival : chapters[chapter].id === 'bridge'
+        ? { x:1.4, z:1.4, yaw:0 } : chapters[chapter].id === 'smoke'
+        ? { x:-1.18, z:2.6, yaw:0 } : returnTo && outside(returnTo)
+      if (chapters[chapter].id === 'smoke') scenery.rig.distance = 4.9
+      if (chapters[chapter].id==='river') {
+        scenery.rig.distance=3.55
+        scenery.rig.pitch=.64
+      }
+      if (chapters[chapter].id==='crossing') {
+        scenery.rig.distance=4.2
+        scenery.rig.pitch=.62
+      }
+      if (chapters[chapter].id === 'bridge') {
+        scenery.rig.distance = 3.55
+        scenery.rig.pitch = .49
+      }
+      if(free && id==='village') {
+        scenery.rig.distance=5.4
+        scenery.rig.pitch=.318
+      }
+      scenery.rig.shoulderView=free
+      const game = new Expedition(world, chapter, this.bookFor(chapter), present, slot, this.loadout, region.area, moving ? previous : undefined,
         { destination, record: this.record, arrival })
+
       if (arrival) scenery.rig.yaw = arrival.yaw
       this.room = room
       this.doors = region.model?.doors ?? []
@@ -331,8 +456,16 @@ export class VillageSession {
       } else if (this.address?.id === room.door.id) {
         this.address = undefined
       }
-      this.input = new FieldInput(this.canvas, scenery.rig, game, this.sync, this.retry, this.city && this.interact)
+      const prior=this.input?.hand
+      this.input = new FieldInput(this.canvas, scenery.rig, game, this.sync, this.retry, this.city && this.interact,this.hands)
+      if(this.input.hand) {
+        if((moving || restarting) && prior) {
+          this.input.hand.art=prior.art
+          this.input.hand.enabled=prior.enabled
+        } else if(!moving && slot!==undefined && this.book[slot]?.program) this.input.spellMode()
+      }
       this.input.quiet = quiet
+      this.input.inspecting = inspecting
       this.region = id
       this.clock.climate = region.model?.climate ?? chances
       if (this.destination === id) this.destination = undefined
@@ -369,8 +502,10 @@ export class VillageSession {
     const progress = game.journey.read(game.frame)
     if (progress.finished && !this.passed) {
       this.passed = true
-      this.bells.chord([0, 4, 7, 12, 19], .148, 1.42)
-      if (!progress.glimmer) {
+      const rescue = progress.fire ?? progress.steam ?? progress.airplay ?? progress.smoke ?? progress.bridge ?? progress.crossing ?? progress.river
+      if (rescue && rescue.outcome !== 'saved') this.bells.chord([0, -5, -12], .12, .82)
+      else this.bells.chord([0, 4, 7, 12, 19], .148, 1.42)
+      if (!progress.glimmer && game.journey.index < freeIndex) {
         this.medals[game.journey.index] = true
         try { writeMedals(localStorage, this.medals) }
         catch { game.inform('本次挑战已完成。浏览器限制了本地存储，刷新后记录可能丢失。', 4) }
@@ -396,14 +531,22 @@ export class VillageSession {
         let steps = 0
         const movement = input.walk()
         while (this.accumulator >= STEP) {
+          // Sample each physics tick, including catch-up ticks on slow displays.
+          // Indoor enclosures have no background weather forcing.
+          if (!game.area.indoors) {
+            const sky = this.clock.read()
+            game.world.setWind?.(sky.wind)
+            game.world.setPrecipitation?.(sky.rain, sky.snow)
+          }
           game.step(movement, scenery.rig.yaw)
+          if(game.journey.index===freeIndex) this.regions.advanceVillage(game.world,this.clock)
+          this.clock.advance(1)
           this.accumulator -= STEP
           steps++
         }
-        this.clock.advance(steps)
         this.unsavedSteps += steps
         if (this.unsavedSteps >= 600) this.saveTime()
-        if (steps || changed) scenery.draw(game, steps * STEP, input.preview, input.targetId, input.quiet)
+        if (steps || changed) scenery.draw(game, steps * STEP, input.preview, input.targetId, input.quiet,input.direct)
         if (game.tick - this.lastUI >= 5 || (!this.passed && game.journey.complete)) this.announce()
         const exit = !this.room && steps && crossing(this.region, game.actor.position)
         if (exit) void this.enter(exit.to, freeIndex, game.slot, { moving: true })
@@ -422,7 +565,9 @@ export class VillageSession {
     document.removeEventListener('visibilitychange', this.saveTime)
     this.service?.dispose()
     this.input?.dispose()
-    this.input?.game.dispose(reason)
+    if (this.input?.game.journey.index === freeIndex) this.input.game.suspend(reason)
+    else this.input?.game.dispose(reason)
+    this.regions.dispose()
     this.scenery?.dispose()
     this.bells.dispose()
   }

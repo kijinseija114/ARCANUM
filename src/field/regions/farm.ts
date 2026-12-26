@@ -2,6 +2,8 @@ import { type Masonry, type Point, tint } from '../village/geometry'
 import type { Obstacle } from '../village/map'
 import { dice, tau } from '../village/paint'
 import type { RegionModel } from './types'
+import {farmWell as well,wellPosts,wellStones} from './shore'
+import {WindRotor} from '../village/breeze'
 
 const timber = 0x593344, cedar = 0xa45e43, brass = 0xffbc58, jade = 0x327072
 const signs = [-1, 1]
@@ -11,7 +13,6 @@ const cottages = [
   { x: 9.4, z: -16.6, halfX: 3.14, halfZ: 2.69, height: 6.72, yaw: -.72 },
   { x: -14, z: 15.8, halfX: 2.63, halfZ: 2.34, height: 5.8, yaw: 2.61 },
 ]
-const well = { x: 10.5, z: 15, halfX: 1.28, halfZ: 1.22, height: 3.82, yaw: -2.67 }
 const scarecrow = { x: -6.5, z: -6.6, halfX: .19, halfZ: .19, height: 2.56, yaw: .35 }
 const stacks = [[4.58, -13.05, -.27], [-14.7, -15.3, .56], [13.85, 17, -.52], [-10, 19.5, .26]] as const
 const orchard = [
@@ -219,14 +220,12 @@ function cottage(m: Masonry, site: typeof cottages[number], roof: number) {
 }
 
 function farmyard(m: Masonry) {
+  wellStones.forEach(({x,z,yaw},i)=>{
+    m.frame(x,0,z,yaw)
+    m.box(0, .48, 0, .55, .96, .32, i % 3 ? 0x9b7770 : 0x82676a)
+    m.box(0, .94, 0, .59, .18, .41, 0xd6ac82)
+  })
   m.frame(well.x, 0, well.z, well.yaw)
-  for (let i = 0; i < 12; i++) {
-    m.frame(well.x, 0, well.z, well.yaw + i * tau / 12)
-    m.box(0, .48, .96, .55, .96, .32, i % 3 ? 0x9b7770 : 0x82676a)
-    m.box(0, .94, .96, .59, .18, .41, 0xd6ac82)
-  }
-  m.frame(well.x, 0, well.z, well.yaw)
-  m.beam([0, .48, 0], [0, .49, 0], .88, .01, 0x237281, 12, 0x13334d, false)
   for (const s of signs) {
     m.box(s, 1.52, 0, .19, 3.04, .19, timber)
     m.beam([s, 2.42, 0], [0, 3.61, 0], .091, .091, cedar, 4)
@@ -383,6 +382,7 @@ function hedgerows(m: Masonry) {
   }
 }
 
+const rotors=new WeakMap<object,WindRotor>()
 export const farm: RegionModel = {
   moving: [{
     pivot: {
@@ -390,13 +390,18 @@ export const farm: RegionModel = {
       z: mill.z + axle.reach * Math.cos(mill.yaw), yaw: mill.yaw,
     },
     build: sails,
-    animate(mesh, seconds) { mesh.rotation.z = -.395 * seconds },
+    animate(mesh,seconds,frame) {
+      let rotor=rotors.get(mesh)
+      if(!rotor){rotor=new WindRotor();rotors.set(mesh,rotor)}
+      mesh.rotation.z=rotor.update(seconds,mill.yaw,frame?.wind)
+    },
   }],
   obstacles: [
-    mill, ...cottages, well, scarecrow, ...fences,
+    mill, ...cottages, ...wellStones, ...wellPosts, scarecrow, ...fences,
     ...stacks.map(([x, z, yaw]) => ({ x, z, yaw, halfX: 1.32, halfZ: .72, height: 2.36 })),
     ...orchard.map(([x, z, height]) => ({ x, z, height, halfX: .34, halfZ: .34 })),
   ],
+  overhangs:[{x:well.x,z:well.z,yaw:well.yaw,halfX:1.58,halfZ:1.35,base:2.86,height:3.78}],
   build(m) {
     windmill(m)
     cottages.forEach((site, i) => cottage(m, site, i ? 0x36868a : 0xcb4c37))

@@ -1,4 +1,5 @@
 import type * as T from 'three'
+import type {WorldFrame} from '../../contracts'
 import type { WeatherOdds } from '../calendar'
 import type { Masonry } from '../village/geometry'
 import type { Obstacle, Overhang } from '../village/map'
@@ -23,7 +24,7 @@ export interface RegionModel {
   moving?: readonly {
     pivot: { x: number; y: number; z: number; yaw?: number }
     build(m: Masonry): void
-    animate(mesh: T.Mesh, seconds: number): void
+    animate(mesh: T.Mesh, seconds: number, frame?:WorldFrame): void
   }[]
 }
 

@@ -1,0 +1,73 @@
+import { expect, test } from './fixture'
+
+test('水位与冰桥可以比较入水、越沿、承重和断裂，检查窄屏收支',async({page})=>{
+  const errors:string[]=[]
+  page.on('pageerror',e=>errors.push(e.message))
+  const button=(name:string|RegExp)=>page.getByRole('button',{name,exact:typeof name==='string'})
+  await page.goto('/#workshop')
+  await button('物理装配').click()
+  await button('选择实验').click()
+  await button('水位与冰桥').click()
+  const profile=page.locator('.tide .flight-profile')
+  await expect(profile).toContainText('水已溢出',{timeout:25000})
+  await button(/溢流 [0-9]/).click()
+  if(process.env.ARCANUM_CAPTURE) await page.screenshot({path:test.info().outputPath('tide-spill.png')})
+  await button('测排量').click()
+  await expect(profile).toContainText('196.28 mm')
+  await button('冰带承重').click()
+  await expect(profile).toContainText('承重通过')
+  await expect(profile).toContainText('9.8 N')
+  await button('冲击破冰').click()
+  await expect(profile).toContainText('冰带破裂')
+  await button(/破裂 [0-9]/).click()
+  if(process.env.ARCANUM_CAPTURE) await page.screenshot({path:test.info().outputPath('tide-ice.png')})
+  await page.getByRole('slider',{name:'试球质量'}).fill('1')
+  await page.getByRole('slider',{name:'释放落差'}).fill('8')
+  await button('投放试球').click()
+  await expect(profile).toContainText('承重通过')
+  await page.setViewportSize({width:360,height:720})
+  await page.getByText('查看凝桥法术与水量收支').click()
+  await expect(page.locator('.tide pre')).toContainText('chill_water')
+  expect(await page.locator('.tide').evaluate(e=>e.scrollWidth<=e.clientWidth+1)).toBe(true)
+  expect(errors).toEqual([])
+})
+
+test('星栖村冰桥试载能压裂薄冰再加厚通关',async({page})=>{
+  test.setTimeout(90000)
+  const errors:string[]=[]
+  page.on('pageerror',e=>errors.push(e.message))
+  page.on('console',msg=>{if(msg.type()==='error') errors.push(msg.text())})
+  const local=process.env.ARCANUM_KKS==='1'&&process.env.ARCANUM_OFFLINE==='1'
+  const model=local&&page.waitForResponse(r=>r.url().endsWith('/.local/kks-look/avatar.glb')&&r.ok())
+  await page.goto(local?'/?avatar=kks#village':'/#village')
+  if(model) await model
+  const hud=page.getByTestId('village-hud'),goal=page.getByTestId('journey-goal')
+  await expect(hud).toBeVisible({timeout:30000})
+  const key=(k:string)=>page.keyboard.press(k)
+  await key('j')
+  await page.getByTitle('进入冰桥试载',{exact:true}).click()
+  await expect(hud).toHaveAttribute('data-chapter','bridge',{timeout:20000})
+  await page.getByRole('button',{name:'现场读数'}).click()
+  async function weave(twice=false) {
+    await key('1')
+    await key('Space')
+    await expect(goal).toContainText(twice?/冰厚 3\d\./:/冰厚 1\d\./)
+    await expect(page.getByLabel('施法操作',{exact:true})).not.toHaveAttribute('data-gesture','staff')
+  }
+  async function release(){
+    await key('2')
+    await key('Space')
+    await expect(page.getByTestId('bridge-state')).toContainText('已卸托')
+  }
+  await weave()
+  await release()
+  await page.getByRole('button',{name:/冰桥断裂/}).click()
+  await expect(page.getByTestId('bridge-state')).toContainText('待投放',{timeout:20000})
+  await weave()
+  await weave(true)
+  if(process.env.ARCANUM_CAPTURE) await page.screenshot({path:test.info().outputPath('ice-ready.png')})
+  await release()
+  await expect(page.getByRole('button',{name:/冰桥承重通过/})).toBeVisible({timeout:24000})
+  if(process.env.ARCANUM_CAPTURE) await page.screenshot({path:test.info().outputPath('ice-held.png')})
+  expect(errors).toEqual([])
+})

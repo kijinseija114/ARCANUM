@@ -1,3 +1,4 @@
+import {shoreHeight} from './shore'
 import { regionEdge, type RegionId } from '../atlas/routes'
 
 export type Height = (x: number, z: number) => number
@@ -23,7 +24,7 @@ export function groundHeight(id: RegionId, x: number, z: number) {
   const wave = .53 + .27 * Math.sin(.24*x + .32*z) + .2 * Math.cos(.35*x - .16*z)
   if (id === 'desert') {
     const pool = smooth(1.32, 3, ((x + 9) / 5) ** 2 + ((z + 9) / 3.6) ** 2)
-    return hills + field * pool * (.57 + .93 * wave + .38 * Math.sin(.56 * x - .18*z))
+    return Math.max(shoreHeight(id,x,z),hills + field * pool * (.57 + .93 * wave + .38 * Math.sin(.56 * x - .18*z)))
   }
-  return hills + field * (id === 'snow' ? .4 + 1.84 * wave : .14 + 1.35 * wave)
+  return Math.max(shoreHeight(id,x,z),hills + field * (id === 'snow' ? .4 + 1.84 * wave : .14 + 1.35 * wave))
 }

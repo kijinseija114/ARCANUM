@@ -3,6 +3,18 @@ import { serialize } from '../circle/serialization'
 import { color } from '../contracts'
 import type { LanguageClient } from '../ide/language-service/client'
 import { fieldSpells } from './spells'
+import tow from './spells/Tow.arc?raw'
+import drawHeat from './spells/DrawHeat.arc?raw'
+import steamPulse from './spells/SteamPulse.arc?raw'
+import turnValve from './spells/TurnValve.arc?raw'
+import steamSeal from './spells/SteamSeal.arc?raw'
+import breach from './spells/Breach.arc?raw'
+import coldLink from './spells/ColdLink.arc?raw'
+import weave from './spells/Weave.arc?raw'
+import mend from './spells/Mend.arc?raw'
+import unlatch from './spells/Unlatch.arc?raw'
+import dropGuard from './spells/DropGuard.arc?raw'
+import riverPatch from './spells/RiverPatch.arc?raw'
 import { identifyWork, temporaryId, type WorkBinding, type WorkSnapshot } from './workReference'
 
 export type { WorkBinding, WorkReference, WorkSnapshot } from './workReference'
@@ -22,6 +34,7 @@ export interface WorkshopSpell {
 }
 
 export interface Inscription extends Partial<WorkBinding> {
+  aimPanel?: 'wall'
   name: string
   title: string
   source?: string
@@ -81,6 +94,103 @@ export async function restoreRevision(client: Pick<LanguageClient, 'build' | 're
   return { snapshot, program, spell }
 }
 
+type BuiltinSpell = Inscription & { source: string }
+export async function compileBuiltin(client: Pick<LanguageClient, 'build'>, spec: BuiltinSpell) {
+  const result = await client.build(spec.source)
+  const program = result.program
+  if (!program) throw new Error(spec.title + ' · ' + (result.diagnostics[0]?.message ?? '编译失败'))
+  const work = await identifyWork('builtin', 'builtin:' + spec.name, spec.source, false)
+  return inscribe({ ...spec, program, mana: program.code.mana }, work)
+}
+
+const towSpell = {
+  name: 'Tow', title: '牵星', source: tow, tint: '#ffcf65', mana: 2048, radius: 2.25,
+  summary: '点货物牵向自己，走位改变方向。地阵持续 7 秒，降低范围内的水平速度。',
+}
+
+export async function packSalvage(client: Pick<LanguageClient, 'build'>, book: readonly Inscription[]) {
+  return [await compileBuiltin(client, towSpell), ...book.slice(1)]
+}
+
+export const fireSpell = {
+  name: 'DrawHeat', title: '汲火', source: drawHeat, tint: '#73eaff', mana: 8192, radius: 1.65,
+  summary: '点高温木箱，把热量移给 8 米内的冰块或融水。地阵持续 4 秒，只为起火物降温。',
+}
+
+export async function packFirewatch(client: Pick<LanguageClient, 'build'>, salvage: readonly Inscription[]) {
+  // Tow remains available in slot two. Both modes share the pinned workshop slot.
+  return [await compileBuiltin(client, fireSpell), salvage[0], ...salvage.slice(2)]
+}
+
+const steamSpells = [
+  {
+    name: 'SteamPulse', title: '汽鸣', source: steamPulse, tint: '#ffbc70', mana: 4096, radius: 1.65,
+    summary: '挥杖给水加热 48 kJ。布阵后持续 10 秒按实测表压调节阀门，在 10 kPa 以上自动泄压。',
+  },
+  {
+    name: 'TurnValve', title: '旋阀', source: turnValve, tint: '#68deef', mana: 4096, radius: 1.65,
+    summary: '挥杖开关阀门。地阵每 0.2 秒给水补热 4 kJ，最多 12 次，达到 10 kPa 就停。',
+  },
+]
+
+export async function packSteam(client: Pick<LanguageClient, 'build'>, travel: readonly Inscription[]) {
+  const kit: Inscription[] = []
+  for (const spec of steamSpells) kit.push(await compileBuiltin(client, spec))
+  return [...kit, ...travel.slice(2)]
+}
+
+export async function packRiver(client: Pick<LanguageClient, 'build'>, travel: readonly Inscription[]) {
+  const guard=await compileBuiltin(client,{
+    name:'DropGuard',title:'锁壶',source:dropGuard,tint:'#ffba65',mana:128,radius:.84,
+    summary:'在金印布阵合上油壶。挥杖打开活板，开始 8 秒试验。',
+  })
+  const patch=await compileBuiltin(client,{
+    name:'RiverPatch',title:'护渠',source:riverPatch,tint:'#8de7ff',mana:16000,radius:1,
+    summary:'检查全渠 36 格。冰厚不足 4.2 mm 时每格消耗 420 MP，做功 6.72 kJ，最多抽热 26.88 kJ。',
+  })
+  return [guard,patch,...travel.slice(2)]
+}
+
+export async function packCrossing(client: Pick<LanguageClient, 'build'>, travel: readonly Inscription[]) {
+  const repair=await compileBuiltin(client,{
+    name:'Mend',title:'补冰',source:mend,tint:'#abe8ff',mana:25600,radius:1,
+    summary:'检测浅渠中央四行冰面的厚度和承重，为空载薄格抽热。施法两次后再走过浅渠。',
+  })
+  return [repair,...travel.slice(1)]
+}
+
+export async function packBridge(client: Pick<LanguageClient, 'build'>, travel: readonly Inscription[]) {
+  const freeze = await compileBuiltin(client, {
+    name:'Weave', title:'凝桥', source:weave, tint:'#98e9ff', mana:11200, radius:1.1,
+    summary:'以试球为中心，测量水位和冰厚，沿两行各八格抽热。每格每次最多搬移 41.6 kJ。达到 3 cm 后停止抽热。',
+  })
+  const release = await compileBuiltin(client, {
+    name:'Unlatch', title:'卸托', source:unlatch, tint:'#e5bf7e', mana:128, radius:1,
+    summary:'打开试球下方的活板，试球自由下落。可提前卸托，对照薄冰破裂或裸水排水。',
+  })
+  return [freeze,release,...travel.slice(2)]
+}
+
+export async function packSmoke(client: Pick<LanguageClient, 'build'>, airBook: readonly Inscription[]) {
+  const link = await compileBuiltin(client, {
+    name:'ColdLink', title:'引热', source:coldLink, tint:'#83e7df', mana:2112, radius:1.3,
+    summary:'检测未燃烟气，把附近木箱的热量移至重石。每次最多转移 524 kJ。木箱降到 200°C 以下再通风。',
+  })
+  return [link, airBook[0], airBook[1], ...airBook.slice(3)]
+}
+
+export async function packAirplay(client: Pick<LanguageClient, 'build'>, travel: readonly Inscription[]) {
+  const seal = await compileBuiltin(client, {
+    name: 'SteamSeal', title: '启扉', source: steamSeal, tint: '#ffc27d', mana: 16384, radius: 1.5,
+    summary: '挥杖开关指向的门窗。地阵等候密闭最多 15 秒，随后对水加热 4 次，开门窗会中断加热。',
+  })
+  const strike = await compileBuiltin(client, {
+    name: 'Breach', title: '破风', source: breach, tint: '#89ddff', mana: 1024, radius: 1.5, aimPanel: 'wall',
+    summary: '挥杖向板面做功 6,400 J，足以击穿窗下薄墙。地阵用粒子显示附近气流方向，持续 5 秒。',
+  })
+  return [seal, strike, ...travel.slice(2)]
+}
+
 export async function packBook(client: Pick<LanguageClient, 'build'>, workshop: WorkshopSpell) {
   // Pin the input before the first asynchronous build. A graph snapshot uses
   // the same checked, signed-zero-preserving JSON as the workshop library.
@@ -96,13 +206,7 @@ export async function packBook(client: Pick<LanguageClient, 'build'>, workshop: 
     if (!program) error = '请先在工坊载入有效的符文图。'
   }
   const spells: Inscription[] = []
-  for (const spec of fieldSpells) {
-    const result = await client.build(spec.source)
-    const program = result.program
-    if (!program) throw new Error(spec.title + ' · ' + (result.diagnostics[0]?.message ?? '编译失败'))
-    const work = await identifyWork('builtin', 'builtin:' + spec.name, spec.source, false)
-    spells.push(inscribe({ ...spec, program, mana: program.code.mana }, work))
-  }
+  for (const spec of fieldSpells) spells.push(await compileBuiltin(client, spec))
   if (kind === 'source' && !program) {
     try {
       const result = await client.build(source)

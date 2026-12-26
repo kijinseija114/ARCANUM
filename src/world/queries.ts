@@ -13,7 +13,7 @@ export function querySphere(bodies: Iterable<Body>, center: Vec3, radius: number
   const items: EntityHandle[] = []
   const sphere = new RAPIER.Ball(radius)
   for (const body of bodies) {
-    if (!body.dynamic || !canControl(body, owned)) continue
+    if (!body.dynamic || body.spent || !canControl(body, owned)) continue
     const dx = body.position.x - center.x, dy = body.position.y - center.y, dz = body.position.z - center.z
     const distance2 = dx * dx + dy * dy + dz * dz
     // Twice the half-width encloses all supported shapes, including crystals.
@@ -32,7 +32,7 @@ export function raycast(bodies: Iterable<Body>, origin: Vec3, direction: Vec3, d
   const ray = new RAPIER.Ray(origin, unit)
   let nearest = MISS
   for (const body of bodies) {
-    if (body.role === 'floor' || body.role === 'character') continue
+    if (body.spent || body.role === 'floor' || body.role === 'character' || !body.collider.isEnabled()) continue
     const x = body.position.x - origin.x, y = body.position.y - origin.y, z = body.position.z - origin.z
     const along = Math.max(0, Math.min(distance, x * unit.x + y * unit.y + z * unit.z))
     if ((x - along * unit.x) ** 2 + (y - along * unit.y) ** 2

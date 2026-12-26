@@ -7,6 +7,7 @@ export const forms = [
   ['on_collision', 'on_collision(entity: Entity, |e| { … })', '订阅碰撞事件。回调在后续模拟步内执行。', 'on_collision(${1:entity}, |e| {\n\t$0\n});'],
   ['unsubscribe', 'unsubscribe(entity: Entity)', '取消该实体的碰撞订阅。', 'unsubscribe(${1:entity});'],
   ['release', 'release(Impulse, event: CollisionEvent)', '对碰撞中可控的另一物体施加法向冲量。', 'release(Impulse, ${1:e});'],
+  ['launch', 'launch(entity: Entity, direction: Vec3, joules: Float)', '用质量和已有动量求达到目标动能 J 所需的冲量。受冲量、速度和法力限制。', 'launch(${1:entity}, ${2:cast_aim() - cast_origin()}, ${3:8.1});'],
   ['len', 'len(array: Array<T>) -> Int', '读取数组长度。', 'len(${1:array})'],
   ['push', 'push(array: Array<T>, value: T)', '在数组末尾追加一个元素。', 'push(${1:array}, ${2:value});'],
 ] as const
@@ -25,6 +26,8 @@ export function signature(s: BuiltinSignature) {
 }
 export function builtinCost(s: BuiltinSignature) {
   const mana = s.name === 'charge' ? '按注能量扣除 MP'
+    : ['heat','transfer_heat','conduct_water','conduct_fuel','breach','heat_water','heat_air','heat_fuel','chill_water','chill','chill_fuel','push_water','push_air'].includes(s.name) ? '按指定的法力额度扣除 MP'
+    : s.name === 'summon' ? '基础 32 MP，另计材料与势能'
     : s.name === 'set_velocity' || s.name === 'apply_impulse' || s.name === 'apply_force' ? '基础 ' + s.mana + ' MP'
     : s.mana + ' MP'
   return mana + ' · ' + s.gas + ' Gas 起'

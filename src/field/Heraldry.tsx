@@ -8,6 +8,37 @@ import { houses, stalls, trees } from './village/map'
 
 const points = (count: number) => Array.from({ length: count }, (_, i) => i * 360 / count)
 const star = 'M0 -13 Q1 -2 10 0 Q1 2 0 13 Q-1 2 -10 0 Q-1 -2 0 -13'
+const frost = <g>
+  {points(6).map(angle => <path key={angle} d="M0 -6V-19M-4 -15L0 -11L4 -15" transform={'rotate(' + angle + ')'}/>)}
+  <path d="M0 -8C2 -4 6 -2 5 2A5 5 0 0 1 -5 2C-5 -1 -2 -3 0 -8Z" fill="currentColor" fillOpacity=".6"/>
+</g>
+const tether = <g transform="rotate(34)">
+  <path d="M-9 1A9 9 0 1 1 9 1Q9 10 0 16Q-9 10 -9 1ZM-6 13L0 19L6 13"/>
+  <path d={star} fill="currentColor" stroke="none" transform="scale(.69)"/>
+  <path d="M-13 4Q-18 -10 -5 -16M13 4Q18 -10 5 -16"/>
+</g>
+const challengeGlyphs = new Map([
+  ['ColdLink', <g key="link"><path d="M-6 -14L-15 0L-6 14M6 -14L15 0L6 14M-10 0H10M0 -18V18M-5 -4L0 0L-5 4M5 -4L0 0L5 4"/></g>],
+  ['Weave', <g key="weave"><path d="M-16 8L0 0L16 8L0 16ZM-8 4L8 12M8 4L-8 12M0 -17V-3M-6 -14L6 -6M6 -14L-6 -6"/></g>],
+  ['Unlatch', <g key="unlatch"><circle cx="0" cy="-8" r="6"/><path d="M-16 2L-8 14M16 2L8 14M0 2V14M-4 10L0 14L4 10"/></g>],
+  ['DrawHeat', frost], ['Tow', tether],
+  ['SteamSeal', <g key="seal">
+    <path d="M-12 13V-3A12 12 0 0 1 12 -3V13H-12ZM0 -15V13M-6 -1C-11 -6 -2 -7 -6 -11M6 -1C1 -6 10 -7 6 -11"/>
+    <path d="M-3 3V5M3 3V5M-14 16H14"/>
+  </g>],
+  ['Breach', <g key="breach">
+    <path d="M-16 -10H-5L-10 2L-3 -1L-11 10H-16ZM16 10H5L10 -2L3 1L11 -10H16Z"/>
+    <path d="M4 -16L-6 0L1 -2L-5 17L7 0L0 2Z" fill="currentColor" fillOpacity=".5"/>
+  </g>],
+  ['SteamPulse', <g key="steam">
+    <path d="M-15 4H15Q13 15 0 15Q-13 15 -15 4ZM-6 18H6"/>
+    {[-8, 0, 8].map(x => <path key={x} transform={'translate(' + x + ' 0)'} d="M0 0C-8 -7 8 -10 0 -17"/>)}
+  </g>],
+  ['TurnValve', <g key="valve">
+    <circle r="15"/><circle r="4" fill="currentColor" fillOpacity=".45"/>
+    {points(5).map(a => <path key={a} transform={'rotate(' + a + ')'} d="M0 -4V-19M-2 -19H2"/>)}
+  </g>],
+])
 const glyphs = [
   <g key="flare" transform="rotate(26)">
     <path d="M-7 7Q-18 3 -17 -15Q-10 -9 -3 -9M7 7Q18 3 17 -15Q10 -9 3 -9M-4 10L0 20L4 10"/>
@@ -46,7 +77,7 @@ export const SpellGlyph = memo(function SpellGlyph({ slot, spell }: { slot: numb
   return <span className="v-glyph" style={{ '--tone': spell.tint } as CSSProperties} aria-hidden="true">
     <svg viewBox="-25 -25 50 50" fill="none" stroke="currentColor" strokeLinejoin="round" strokeLinecap="round">
       <circle r="23" opacity=".34" strokeWidth=".8" strokeDasharray="16 3 1 3"/>
-      {glyphs[slot]}
+      {slot === 5 ? glyphs[5] : challengeGlyphs.get(spell.name) ?? glyphs[slot]}
     </svg>
   </span>
 })

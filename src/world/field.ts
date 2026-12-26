@@ -1,5 +1,9 @@
-import type { BodyKind, Color, Vec3 } from '../contracts/values'
-import type { HostAPI, SceneRole, WorldFrame } from '../contracts/world'
+import { copyFuelPools, type FuelPoolSpec } from './fuel'
+import { basinGeometry, type BasinSpec } from './basin-spec'
+import { copyVessels, type VesselSpec } from './vessel'
+import type { BodyKind, Color, EntityHandle, Vec3 } from '../contracts/values'
+import type { HostAPI, PanelFrame, SceneBody, SceneRole, WorldFrame } from '../contracts/world'
+import { MATTER, type Substance } from '../contracts/materials'
 import { scalar, shape, tint, vector } from './guards'
 
 // The movement controller and Rapier use the same footprint and height.
@@ -7,12 +11,29 @@ export const CHARACTER_RADIUS = .32
 export const CHARACTER_HEIGHT = 1.9
 
 export interface FieldCharacter {
+  readonly massKg?: number
+  velocity?(): Vec3
+  impulse?(impulse: Vec3): void
   feet(): Vec3
+  footfall?(): { yaw:number; impactSpeed?:number }
   /** Apply one impact, including any splash, and return the HP actually lost. */
   hurt(direct: number, blast: number): number
 }
 
+export interface ChamberSpec {
+  center: Vec3
+  half: Vec3
+  /** Design gauge pressure, Pa. Port area in m². */
+  burstPa: number
+  portArea?: number
+  valve?: number
+}
+
 export interface FieldOptions {
+  vessels?: readonly VesselSpec[]
+  fuelPools?: readonly FuelPoolSpec[]
+  basins?: readonly BasinSpec[]
+  chambers?: readonly ChamberSpec[]
   /** Optional 90 m square floor, samples indexed by X then Z, both increasing. */
   elevation?: Float32Array
   obstacles: readonly {
@@ -22,12 +43,28 @@ export interface FieldOptions {
     halfZ: number
     height: number
     yaw?: number
+    /** Absolute bottom and top elevations. Grounded walls default to base zero. */
+    base?: number
+    part?: PanelFrame['part']
+    open?: boolean
+    strengthPa?: number
+    hidden?: boolean
+    /** Furniture collides with liquids and solids but never seals a room. */
+    furnishing?: boolean
   }[]
   props: readonly {
-    role: Exclude<SceneRole, 'summoned'>
+    role: Exclude<SceneRole, 'summoned' | 'debris'>
     shape: BodyKind
     position: Vec3
     color?: Color
+    material?: Substance
+    heatJ?: number
+    packing?: SceneBody['packing']
+    /** Test props and glass lanterns. Size is half width or radius in metres. */
+    size?: number
+    massKg?: number
+    /** Drop-tower carriage. Lateral reaction is carried by the fixed frame. */
+    verticalGuide?: boolean
   }[]
 }
 
@@ -35,14 +72,27 @@ export interface FieldCastContext {
   id: number
   origin: Vec3
   aim: Vec3
+  stroke?: readonly { point: Vec3; mana: number }[]
+  strokeImpulse?: Vec3
   caster: () => Vec3
   ground: boolean
 }
 
 export interface FieldWorld {
+  /** Same visibility test as a heat quote, including small curbs and closed lids. */
+  canTouch?(origin:Vec3,point:Vec3,panel?:boolean):boolean
+  /** Manual operation from the inside of a building, using the character's reach. */
+  canSwing?(point:Vec3):boolean
+  canVent?(point:Vec3):boolean
+  planTip?(point:Vec3,axis:Vec3,strength:number):Vec3|undefined
+  previewFlight?(target:EntityHandle,impulse:Vec3):{points:Vec3[];impact?:Vec3}|undefined
+  operatePanel?(point: Vec3): boolean
+  setWind?(velocity: Vec3): void
+  setPrecipitation?(rain: number, snow: number): void
   readonly frame: WorldFrame
   readonly entityCount: number
   attachCharacter(character: FieldCharacter): void
+  detachCharacter?(): void
   step(): WorldFrame
   reset(): void
   dispose(): void
@@ -51,6 +101,19 @@ export interface FieldWorld {
 
 // Copy once, before creating any WASM objects. Reset uses these same spawn points.
 export function copyFieldOptions(options: FieldOptions): FieldOptions {
+  if ((options.chambers?.length ?? 0) > 16) throw new RangeError('密闭舱上限为 16 个')
+  const chambers: ChamberSpec[] = []
+  for (const spec of options.chambers ?? []) {
+    const center = vector(spec.center, 90), half = vector(spec.half, 12)
+    if (Math.min(half.x, half.y, half.z) < .15) throw new RangeError('密闭舱半尺寸过小')
+    if (chambers.some(c => Math.abs(c.center.x - center.x) < half.x + c.half.x &&
+      Math.abs(c.center.y - center.y) < half.y + c.half.y &&
+      Math.abs(c.center.z - center.z) < half.z + c.half.z)) throw new RangeError('密闭舱不能重叠')
+    chambers.push({ center, half, burstPa: scalar(spec.burstPa, '破裂表压', 100, 1e7),
+      valve: scalar(spec.valve ?? 0, '阀门开度', 0, 1),
+      portArea: scalar(spec.portArea ?? .001, '阀口面积', .000001, 4 * half.x * half.z) })
+  }
+  const { basins, walls } = basinGeometry(options.basins)
   const elevation = options.elevation?.slice()
   if (elevation) {
     const side = Math.sqrt(elevation.length)
@@ -58,18 +121,40 @@ export function copyFieldOptions(options: FieldOptions): FieldOptions {
     for (const value of elevation) scalar(value, '地形高度', -45, 45)
   }
   return {
+    vessels:copyVessels(options.vessels),
+    chambers,
     elevation,
-    obstacles: options.obstacles.map(o => ({
-      x: scalar(o.x, '建筑 X 坐标', -96, 96),
-      z: scalar(o.z, '建筑 Z 坐标', -96, 96),
-      halfX: scalar(o.halfX, '建筑半宽', 0.001, 96),
-      halfZ: scalar(o.halfZ, '建筑半长', 0.001, 96),
-      height: scalar(o.height, '建筑高度', 0.001, 96),
-      yaw: scalar(o.yaw ?? 0, '建筑朝向', -1e6, 1e6),
-    })),
+    basins,
+    fuelPools: copyFuelPools(options.fuelPools),
+    obstacles: [...options.obstacles, ...walls].map(o => {
+      const base = scalar(o.base ?? 0, '底面标高', -45, 96)
+      if (base >= o.height) throw new RangeError('障碍物顶面必须高于底面')
+      if (o.part && !['window', 'door', 'wall', 'roof'].includes(o.part)) throw new Error('无效的建筑构件')
+      if (o.open && o.part !== 'window' && o.part !== 'door') throw new Error('只能开启门窗')
+      return {
+        base, part: o.part, open: !!o.open, hidden: !!o.hidden, furnishing: !!o.furnishing,
+        strengthPa: o.strengthPa === undefined ? undefined : scalar(o.strengthPa, '构件承压', 1, 1e8),
+        x: scalar(o.x, '建筑 X 坐标', -96, 96),
+        z: scalar(o.z, '建筑 Z 坐标', -96, 96),
+        halfX: scalar(o.halfX, '建筑半宽', 0.001, 96),
+        halfZ: scalar(o.halfZ, '建筑半长', 0.001, 96),
+        height: scalar(o.height, '建筑高度', 0.001, 96),
+        yaw: scalar(o.yaw ?? 0, '建筑朝向', -1e6, 1e6),
+      }
+    }),
     props: options.props.map(p => {
       if (!['focus', 'test', 'moving', 'fixed'].includes(p.role)) throw new Error('未知的场景实体类型')
-      return { role: p.role, shape: shape(p.shape), position: vector(p.position, 96), color: p.color && tint(p.color) }
+      if (p.material !== undefined && !MATTER.includes(p.material)) throw new Error('未知材料')
+      if ((p.massKg !== undefined || p.verticalGuide) && p.role !== 'test') throw new Error('仅试件允许指定质量或导轨')
+      if(p.size!==undefined && p.role!=='test' && !(p.role==='focus' && p.shape==='Crystal'))
+        throw new Error('仅试件和浮晶允许指定尺寸')
+      if(p.packing && (p.shape!=='Cube' || (p.material && p.material!=='Wood') || !['slats','logs','straw'].includes(p.packing)))
+        throw new Error('木料外观与实体不符')
+      return { role: p.role, packing:p.packing, shape: shape(p.shape), position: vector(p.position, 96), color: p.color && tint(p.color),
+        verticalGuide: !!p.verticalGuide,
+        size: p.size === undefined ? undefined : scalar(p.size, '试件半尺寸', .005, 4),
+        massKg: p.massKg === undefined ? undefined : scalar(p.massKg, '试件质量', .0001, 10000),
+        material: p.material, heatJ: scalar(p.heatJ ?? 0, '初始热量', 0, 1e8) }
     }),
   }
 }
