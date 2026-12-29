@@ -8,6 +8,14 @@ const CP = PROPERTIES.Ice.liquidCp
 export const liquidHeat = (kg: number, temperatureC: number) =>
   coldEnergy(kg) + kg * CP * (temperatureC - AMBIENT_C)
 
+// A newly wetted skin can flash a thin film before the whole column
+// boils. Only the part of the actual flux still driven by superheat
+// after contact is available. The water then pays both sensible and
+// latent costs from that one budget in Overland.absorb.
+export function flashBudget(q:number,hot:number,after:number,cold:number){
+  return q>0&&hot>cold&&after>100?q*Math.min(1,(after-100)/(hot-cold)):0
+}
+
 // A parcel uses the same enthalpy datum as its original block. Heat and
 // mass are authoritative; all temperature and phase readings are derived.
 export function waterState(p: WaterCell) {

@@ -1,10 +1,13 @@
 import { AMBIENT_C, type MatterStats } from '../contracts/materials'
 import { vec3, type Vec3 } from '../contracts/values'
-import type { FuelPoolFrame } from '../contracts/world'
-import { DT, type Body } from './arena'
+import { DT, type FuelPoolFrame } from '../contracts/world'
+import type { Body } from './arena'
 import type { Atmosphere, Chamber } from './atmosphere'
+import type {Outdoors} from './outdoors'
 import { phase } from './enthalpy'
 import { scalar, vector } from './guards'
+
+export interface FilmAir {out:Outdoors;point:Vec3}
 
 // Amber oil is one fictional game fluid. Gas mass is part of dry, tracked
 // separately to give only the unburnt fraction its own R, heat capacity,
@@ -83,7 +86,7 @@ export abstract class AmberLayer {
     else stats.ambientJ -= q
   }
 
-  private evaporate(kg: number, delta: number, stats: MatterStats) {
+  private evaporate(kg: number, delta: number, stats: MatterStats, outside?:FilmAir) {
     if (!(kg > 0)) return
     const air = this.cell
     const exhausted = kg >= this.kg - 1e-12
@@ -102,6 +105,10 @@ export abstract class AmberLayer {
       stats.ambientJ += q
       stats.escapedFuelJ = (stats.escapedFuelJ ?? 0) + kg * fuel
       stats.escapedFuelKg = (stats.escapedFuelKg ?? 0) + kg
+      if(outside){
+        outside.out.air.oil(outside.point,kg,stats,q-kg*latent)
+        outside.out.invalidateAir()
+      }
     }
   }
 
@@ -143,13 +150,13 @@ export abstract class AmberLayer {
     }
   }
 
-  exchange(air: Chamber | undefined, stats: MatterStats, maxKg: number) {
+  exchange(air: Chamber | undefined, stats: MatterStats, maxKg: number, outside?:FilmAir) {
     this.cell = air
     if (!this.kg) return
     this.exchangeHeat(stats)
     const t = this.temperatureC + 273.15
     const sat = saturation(t)
-    const pressure = air?.pressure ?? pressure0
+    const pressure = air?.pressure ?? pressure0+(outside?.out.air.pressure(outside.point)??0)
     if (sat > pressure) {
       // Flash only the fraction affordable above the pressure-dependent
       // boiling plateau. Excess after dryout also follows the vapour.
@@ -160,20 +167,33 @@ export abstract class AmberLayer {
         else hi = mid
       }
       const delta = hi - roomK
-      this.evaporate((this.energy - this.kg * cp * delta) / (latent + (vaporCv - cp) * delta), delta, stats)
+      this.evaporate((this.energy - this.kg * cp * delta) / (latent + (vaporCv - cp) * delta), delta, stats,outside)
       return
     }
-    const partial = air ? air.fuelVaporKg * gasR * air.temperature / air.volume : 0
+    const exterior=outside?.out.air
+    const temp=exterior?exterior.temperature(outside!.point)+273.15:roomK
+    const partial = air ? air.fuelVaporKg * gasR * air.temperature / air.volume :
+      exterior ? exterior.vapour(outside!.point,'fuel_vapor_at')*gasR*temp : 0
     const exchange = .22 * this.area * DT
     const drive = (sat - partial) / (gasR * t)
     const swept = air ? Math.min(exchange, .25 * air.volume * t / air.temperature) : exchange
     if (drive < 0 && air) this.condense(air, -drive * swept, stats, maxKg)
-    else {
+    else if(drive<0&&outside){
+      const sensible=vaporCv*(temp-roomK),q=latent+sensible
+      const cap=q>cp*maxDelta?(this.kg*cp*maxDelta-this.energy)/(q-cp*maxDelta):Infinity
+      const kg=outside.out.air.dew(outside.point,Math.min(-drive*swept,maxKg-this.kg,cap),sensible)
+      if(kg){
+        this.kg+=kg
+        this.energy+=kg*q
+        stats.fuelCondensedKg=(stats.fuelCondensedKg??0)+kg
+        outside.out.invalidateAir()
+      }
+    }else {
       // Evaporation cools the wet surface. Never cross the low-temperature
       // bound in one explicit step, including for the final thinning film.
       const delta = t - roomK
       const limit = (this.energy + 60 * cp * this.kg) / (latent + vaporCv * delta + 60 * cp)
-      this.evaporate(Math.min(limit, drive * swept), delta, stats)
+      this.evaporate(Math.min(limit, drive * swept), delta, stats,outside)
     }
   }
 }
@@ -235,7 +255,9 @@ class Pool extends AmberLayer {
     if (!this.kg) return
     this.spread()
     const c = this.spec.center
-    this.exchange(gas.at(vec3(c.x, c.y + this.depth, c.z)), stats, density * pi * this.spec.radius ** 2 * maxDepth)
+    const point=vec3(c.x,c.y+this.depth,c.z),air=gas.at(point)
+    this.exchange(air,stats,density*pi*this.spec.radius**2*maxDepth,
+      !air&&gas.outdoors?{out:gas.outdoors,point}:undefined)
     this.radius = this.kg ? Math.max(this.radius, Math.sqrt(this.kg / (pi * density * maxDepth))) : 0
   }
 }

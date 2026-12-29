@@ -208,7 +208,10 @@ function pressure(points: Parcel[], geometry: WaterGeometry, buoyancy?: Buoyancy
   }
 }
 
+const energy=(p:Parcel)=>.5*p.volume*RHO*(p.vx*p.vx+p.vy*p.vy+p.vz*p.vz)
 export class WaterFlow {
+  airWorkJ=0
+  lostJ=0
   private pools = new Map<string, Pool>()
   private geometry: WaterGeometry
 
@@ -242,6 +245,7 @@ export class WaterFlow {
 
   step(samples: readonly WaterSample[], chambers: readonly ChamberFrame[] = [],
     obstacles?: readonly WaterBarrier[], wind?: (p: Vec3) => Vec3, buoyancy?: Buoyancy): WaterCell[] {
+    this.airWorkJ=this.lostJ=0
     if (!samples.length) { this.pools.clear(); return [] }
     this.geometry.rebuild(chambers, obstacles)
     const live = new Map<string, Pool>()
@@ -292,9 +296,11 @@ export class WaterFlow {
         p.vx += (p.ax + (drive?.x ?? 0)) * dt
         p.vy += (p.ay - G + (drive?.y ?? 0)) * dt
         p.vz += (p.az + (drive?.z ?? 0)) * dt
+        const before=energy(p)
         if (p.grounded) {
           p.vx *= drag
           p.vz *= drag
+          this.lostJ+=before-energy(p)
         } else if (wind) {
           const u = wind(vec3(p.x, p.y, p.z))
           const x = p.vx - u.x, y = p.vy - u.y, z = p.vz - u.z
@@ -303,13 +309,18 @@ export class WaterFlow {
           p.vx -= factor * x
           p.vy -= factor * y
           p.vz -= factor * z
+          this.airWorkJ+=energy(p)-before
         }
         const scale = Math.max(1, Math.hypot(p.vx, p.vy, p.vz) / 48)
         p.vx /= scale
         p.vy /= scale
         p.vz /= scale
         const dy = p.grounded ? p.vy * dt : (startY + p.vy) * .5 * dt
+        const incident=energy(p),expected=p.y+dy
         this.geometry.move(p, p.vx * dt, dy, p.vz * dt)
+        // Account for normal momentum stopped by a solid. Projection
+        // back onto the surface recovers the overshot potential energy.
+        this.lostJ+=Math.max(0,incident-energy(p)+G*p.volume*RHO*(expected-p.y))
       }
       buoyancy?.solve(points, this.geometry, dt, (i + 1) / substeps)
     }

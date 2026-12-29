@@ -24,6 +24,8 @@ export class Panel {
   momentNm = 0
   bendNm = 0
   peakPa = 0
+  /** Net soot crossing the exterior boundary into this room (kg/s). */
+  smokeFlux = 0
   constructor(readonly box: Box) {
     const { x, z, halfX, halfZ, base = 0, height, yaw = 0 } = box
     this.center = vec3(x, (base + height) / 2, z)

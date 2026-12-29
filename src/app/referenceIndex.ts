@@ -21,13 +21,23 @@ const subjects = {
   },
   '材料、传热与相变': {
     heat: '给材料加热', chill: '从物体里抽走热量', transfer_heat: '把热量从热处送到冷处',
+    conduct_surfaces:'在两处草木或构件间引热', conduct_land:'用物体给草木或构件传热', conduct_shore:'把草木或构件的余热引到冰水中',
     conduct_water:'让物体与冰水交换热量', conduct_fuel:'让物体与燃油交换热量', temperature_of: '材料有多热',
     heat_capacity_of: '升温一度需要多少热量', heat_of: '比起初始状态多了多少热量',
     melt_of: '有多少已经熔化', vapor_of: '有多少水变成了蒸汽', boiling_at: '这里的水多少度会沸腾',
     is_burning: '物体在燃烧吗', fuel_of: '还有多少燃料能量', fuel_stock: '还能取用多少木料',
   },
+  '风、草木与承重': {
+    heat_land:'烘干或点燃草木和梁柱', chill_land:'给草木和梁柱降温', gust_at:'沿地面送风', spray_water:'从水面扬起一捧水',
+    draft_at:'把气流引向空中或压向地面',drive_flow:'沿水面推一股水流',
+    critical_shear_at:'流水多急才会带走这里的泥土',bed_shear_at:'水对岸脚的冲刷力有多大',soil_change_at:'地面冲低或堆高了多少',sediment_at:'水里混了多少泥沙',
+    furrow:'把松土翻到沟沿', ground_at:'这里的地面有多高',
+    dry_mass_at:'还有多少干柴和麦秆', land_temp_at:'草木和梁柱有多热',
+    moisture_at:'草木和土里有多少水', support_at:'梁柱还剩几成强度', load_ratio_at:'梁柱离压垮还有多远',
+  },
   '水流、浮力与水锤': {
     water_at: '这里的水有多深', level_at: '槽内水面有多高', water_velocity_at: '水往哪边流',
+    washed_soot_at:'水在这里留下了多少烟灰',steam_rate_of:'落水时冒出多少蒸汽',river_slip_of:'水从物体哪边冲过来',
     water_temp_at: '这里的水温', displaced_of: '排开了多少水', buoyancy_of: '水的浮力有多大',
     spilled_at: '有多少水溢出', gate_at: '水闸开了多少', set_gate: '开闸放水或关闸截流',
     surge_at: '水锤让管内压力变了多少', heat_water: '给水加热', chill_water: '从水里抽走热量',
@@ -40,8 +50,9 @@ const subjects = {
   },
   '通风、蒸汽与烟气复燃': {
     set_open: '开门、关门或开关窗户', opening_at: '门窗开着吗，墙上有没有破口', sealed_at: '这里密闭吗',
+    smoke_flux_at:'烟正从这扇门窗进来，还是往外散',
     pressure_at: '这里的气压有多高', air_velocity_at: '空气往哪边流，流得多快', air_temp_at: '空气有多热',
-    heat_air: '加热空气', oxygen_at: '还有多少氧气', steam_at: '积了多少蒸汽', smoke_at: '烟有多浓',
+    heat_air: '加热空气', chill_air:'冷却潮气，在地面结露', oxygen_at: '还有多少氧气', steam_at: '积了多少蒸汽', smoke_at: '烟有多浓',
     gas_fuel_at: '烟气还能释放多少热量', valve_at: '气阀开了多少', set_valve: '调节气阀泄压',
     gas_volume_at: '空气还能占多大空间',
   },
@@ -68,7 +79,7 @@ const subjects = {
 const aliases: Partial<Record<HostName, string>> = {
   ice_at: '冰能承重吗 冰能站人吗 厚度', ice_stress_at: '冰能承重吗 冰会裂吗', ice_load_at: '冰能承重吗',
   chill_water: '冻结 结冰 凝固 制冷 降温', melt_of: '融冰 融化 溶化', vapor_of: '蒸发 水蒸气',
-  set_open: '开窗 关窗 通风', oxygen_at: '空气 缺氧 复燃', gas_fuel_at: '爆燃 复燃', heat_air: '爆燃',
+  set_open: '开窗 关窗 通风', oxygen_at: '空气 缺氧 复燃', gas_fuel_at: '爆燃 复燃', heat_air: '爆燃', chill_air:'露水 水汽 凝结 降温',
   set_gate: '关阀 水锤', set_valve: '开阀 关阀', surge_at: '急停', drag_of: '空气阻力 风阻 空气动力学',
   set_velocity: '后坐力 发射', apply_impulse: '后坐力 击退', fuel_vapor_at: '挥发 油气', tip_vessel: '倒水 翻转',
 }

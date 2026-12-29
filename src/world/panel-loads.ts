@@ -66,18 +66,21 @@ function moment(nodes: number[], q: Float64Array) {
   }
   for (let i = 0; i < nodes.length-1; i++) {
     const dx = nodes[i+1]-nodes[i], a = q[2*i], b = q[2*i+1], slope = (b-a)/dx
-    const at = (s: number) => m + s*(shear - s*(a/2 + slope*s/6))
     const d = a*a + 2*slope*shear
-    if (d >= 0) {
+    if (!slope) {
+      // A horizontal strip has constant q across each span.
+      const s = a ? shear/a : 0
+      if (s > 0 && s < dx) peak = Math.max(peak, Math.abs(m+s*(shear-s*a/2)))
+    } else if (d >= 0) {
       // Quadratic roots of V = shear - a*s - slope*s²/2. Use the product
       // form for the smaller root to avoid cancellation for near-uniform q.
       const t = a + (a < 0 ? -1 : 1)*Math.sqrt(d)
       const s = t ? 2*shear/t : 0
-      if (s > 0 && s < dx) peak = Math.max(peak, Math.abs(at(s)))
-      const other = slope ? -t/slope : 0
-      if (other > 0 && other < dx) peak = Math.max(peak, Math.abs(at(other)))
+      if (s > 0 && s < dx) peak = Math.max(peak, Math.abs(m+s*(shear-s*(a/2+slope*s/6))))
+      const other = -t/slope
+      if (other > 0 && other < dx) peak = Math.max(peak, Math.abs(m+other*(shear-other*(a/2+slope*other/6))))
     }
-    m = at(dx)
+    m += dx*(shear-dx*(a/2+slope*dx/6))
     peak = Math.max(peak, Math.abs(m))
     shear -= dx*(a+b)/2
   }
@@ -147,16 +150,18 @@ class Grid {
     let local = 0
     for (let j = 0; j < across.length-1; j++) {
       const width = across[j+1]-across[j]
-      let linear = false
+      let linear = false, loaded = false
       for (let i = 0; i < along.length-1; i++) {
         const k = 2*(horizontal ? j*nx+i : i*nx+j)
         const a = q[k], b = q[k+1]
         strip[2*i] = a
         strip[2*i+1] = horizontal ? a : b
         linear ||= horizontal && a !== b
+        loaded ||= a !== 0 || b !== 0
         sum[2*i] += width*(horizontal ? (a+b)/2 : a)
         sum[2*i+1] += width*(horizontal ? (a+b)/2 : b)
       }
+      if(!loaded) continue
       local = Math.max(local,moment(along,strip))
       // Along a horizontal strip the moment varies linearly with height.
       // Both limits matter. Averaging would depend on arbitrary cell splits.
@@ -178,11 +183,18 @@ export class PanelLoads {
   private readonly columns?: number[]
   private readonly seat?: [number,number]
   private layered = false
+  private readonly nearWater:boolean
   private previous?: (PressureColumn|undefined)[]
   constructor(readonly panel: Panel, cells: readonly Volume[], links: Throat[], basins: readonly BasinSpec[]) {
     const {w,h,t} = dimensions(panel)
     const c = Math.cos(panel.yaw), s = Math.sin(panel.yaw)
     const x = vec3(c,0,-s), y = vec3(0,1,0), z = vec3(s,0,c)
+    // The liquid profile callback samples the fixed shallow-water grids.
+    // Even at oblique yaw a far-away window cannot see one of those beds.
+    const r=panel.half,at=panel.center
+    const rx=Math.abs(r.x*c)+Math.abs(r.z*s)+.001,rz=Math.abs(r.x*s)+Math.abs(r.z*c)+.001
+    this.nearWater=!basins.length||basins.some(b=>Math.abs(b.center.x-at.x)<=rx+b.nx*b.dx/2&&
+      Math.abs(b.center.z-at.z)<=rz+b.nz*b.dx/2)
     this.normal = {x,y,z}[panel.axis]
     this.u = panel.axis === 'x' ? z : x
     this.v = panel.axis === 'y' ? z : y
@@ -228,7 +240,7 @@ export class PanelLoads {
       p.loadN = p.momentNm = p.bendNm = p.peakPa = p.stressPa = 0
       return
     }
-    if (!liquid && !(surge && this.seat)) return this.dry.evaluate(p,gas)
+    if ((!liquid||profile&&!this.nearWater) && !(surge && this.seat)) return this.dry.evaluate(p,gas)
     const {w,h,t} = dimensions(p)
     const position = (x:number,y:number,side:number) => {
       const a = x-w/2, b = y-h/2, d = side*(t/2+1e-5)

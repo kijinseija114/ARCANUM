@@ -2,7 +2,7 @@ import type { MatterStats } from '../contracts/materials'
 import { DT, type Body } from './arena'
 import { conductSensible, phase } from './enthalpy'
 import type { Chamber } from './atmosphere'
-import { AMBER, AmberLayer } from './fuel'
+import { AMBER, AmberLayer, type FilmAir } from './fuel'
 import { PER_OXYGEN_KG } from './smoke'
 
 export function oilContactBody(b:Body) {
@@ -10,8 +10,8 @@ export function oilContactBody(b:Body) {
     b.role!=='character' && b.material!=='Field' && !!b.thermalMass
 }
 
-// Open surfaces see a renewed air boundary layer. In finite air volumes the
-// chamber instead owns the vapour and debits the actual local oxygen stock.
+// Exposed surfaces share the local outdoor oxygen stock in free roam.
+// A chamber instead owns the vapour and its own combustion reaction.
 export abstract class SurfaceLayer extends AmberLayer {
   spark = false
   private flame = false
@@ -40,14 +40,16 @@ export abstract class SurfaceLayer extends AmberLayer {
   // The rest, including the sensible heat carried by the evaporated oil,
   // exits in the combustion products. Vaporisation and its reversal on
   // oxidation cancel within this step, as for Chamber.heat.
-  react(air:Chamber|undefined,stats:MatterStats,maxKg:number,deposit?:(available:number)=>number) {
-    const ignition = this.spark || this.burning || this.temperatureC >= 290
+  react(air:Chamber|undefined,stats:MatterStats,maxKg:number,deposit?:(available:number)=>number,
+    oxygen?:(requested:number,lit:boolean)=>number,outside?:FilmAir) {
+    const lit=this.burning
+    const ignition = this.spark || lit || this.temperatureC >= 290
     this.spark = false
     this.exterior = !air
     this.flame = false
     this.powerW=undefined
     if (air || !this.kg || !ignition || this.temperatureC < 4) {
-      this.exchange(air, stats, maxKg)
+      this.exchange(air,stats,maxKg,outside)
       return
     }
     // Interface evaporation and oxygen replenishment both limit the rate.
@@ -55,7 +57,16 @@ export abstract class SurfaceLayer extends AmberLayer {
     const areaDt = this.area * DT
     const supply = areaDt * .20 * PER_OXYGEN_KG / AMBER.fuel
     const flux = areaDt * Math.min(.42, .08 + .0015 * (this.temperatureC - 4))
-    const dm = Math.min(this.kg, supply, flux)
+    let dm = Math.min(this.kg, supply, flux)
+    if(oxygen){
+      const need=dm*AMBER.fuel/PER_OXYGEN_KG
+      const taken=oxygen(need,lit)
+      if(!taken){
+        this.exchange(undefined,stats,maxKg,outside)
+        return
+      }
+      if(taken<need)dm*=taken/need
+    }
     const carried = dm === this.kg ? this.energy : dm * (this.energy/this.kg)
     const q = dm * AMBER.fuel
     this.powerW=q/DT

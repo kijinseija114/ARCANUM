@@ -1,6 +1,7 @@
 import { AMBIENT_C, PROPERTIES, type MatterStats } from '../contracts/materials'
 import { vec3, type Vec3 } from '../contracts/values'
-import { Chamber, ATM, STEAM_BASE } from './atmosphere'
+import { Chamber, ATM, FRESH_O2, STEAM_BASE } from './atmosphere'
+import { bubble, exchangeOutside, type AirPort } from './gas-port'
 import { DT } from './arena'
 import { AmberLayer, AMBER } from './fuel'
 import { latentHeat, phase, STEAM_CP } from './enthalpy'
@@ -30,7 +31,7 @@ export class Pocket {
   readonly gas:Chamber
   evaporated=0
   openings=0
-  readonly ports=new Map<Chamber|undefined,{dry:number;wet:number}>()
+  readonly ports=new Map<Chamber|AirPort|undefined,{dry:number;wet:number}>()
   constructor(readonly cells:Cargo[]) {
     const r=cells[0].dx*Math.cbrt(cells.length)*.5
     this.gas=new Chamber({center:vec3(0,0,0),half:vec3(r,r,r),burstPa:Infinity})
@@ -79,17 +80,21 @@ export class Pocket {
   vent(lid:number,stats:MatterStats) {
     this.gas.outflow=0
     if(!lid) return
-    for(const [air,{dry,wet}] of this.ports) this.exchange(lid,stats,dry,wet,air)
+    for(const [port,{dry,wet}] of this.ports){
+      this.exchange(lid,stats,dry,wet,port)
+      if(port&&'field' in port)bubble(this.gas,port,lid,DT,stats)
+    }
   }
 
-  private exchange(lid:number,stats:MatterStats,dry:number,wet:number,air?:Chamber) {
-    const gas=this.gas
-    const dp=gas.pressure-(air?.pressure??ATM)
+  private exchange(lid:number,stats:MatterStats,dry:number,wet:number,port?:Chamber|AirPort) {
+    const gas=this.gas,pressure=port?.pressure??ATM
+    const dp=gas.pressure-pressure
     // A submerged mouth can gulp air under suction, but cannot vent
     // the compressed gas until it is uncovered by the outgoing liquid.
     const area=lid*(dry+(dp<0 ? .28*wet : 0))
     if(!area) return
-    if(air) {
+    if(port instanceof Chamber) {
+      const air=port
       const from=dp>0?gas:air,to=dp>0?air:gas
       const mass=from.dry+from.steam,density=mass/from.volume
       const flow=.65*area*Math.sqrt(2*density*Math.abs(dp))*DT
@@ -107,15 +112,27 @@ export class Pocket {
       }
       return
     }
-    if(dry && (gas.gasFuelJ || gas.smokeKg || gas.steam)) {
-      const swept=Math.min(.1*gas.volume,.15*lid*dry*DT)
-      gas.exchange(swept/gas.volume,ATM*swept/(287.05*293.15),stats)
+    const density=pressure/(287.05*293.15)
+    const pass=(fraction:number,incoming:number,jetPa=0,speed=0)=>{
+      if(!port){gas.exchange(fraction,incoming,stats);return}
+      const out=gas.volume*fraction
+      exchangeOutside(gas,port.field,port.point,port.normal,{
+        out,back:incoming/density,incomingKg:incoming,swept:jetPa>0?out:0,speed,dp:jetPa
+      },stats)
     }
-    const delta=gas.pressure-ATM
+    // Clean gas inside can receive smoke or vapour even when there
+    // is no net through-flow. A flooded port has zero exposed area.
+    const different=port&&(Math.abs(gas.sensible)>1e-8||Math.abs(gas.oxygen-FRESH_O2)>1e-10||
+      port.field.air.reaches(port.point))
+    if(dry&&(gas.gasFuelJ||gas.smokeKg||gas.steam||different)){
+      const swept=Math.min(.1*gas.volume,.15*lid*dry*DT)
+      pass(swept/gas.volume,pressure*swept/(287.05*293.15))
+    }
+    const delta=gas.pressure-pressure
     if(Math.abs(delta)<1e-6) return
-    const density=delta>0?(gas.dry+gas.steam)/gas.volume:1.204
-    const flow=.65*area*Math.sqrt(2*density*Math.abs(delta))*DT
-    if(delta>0) gas.exchange(Math.min(.99,delta/gas.pressure,flow/(gas.dry+gas.steam)),0,stats)
+    const upstream=delta>0?(gas.dry+gas.steam)/gas.volume:port?density:1.204
+    const flow=.65*area*Math.sqrt(2*upstream*Math.abs(delta))*DT
+    if(delta>0)pass(Math.min(.99,delta/gas.pressure,flow/(gas.dry+gas.steam)),0,delta,flow/(area*DT*upstream))
     else {
       // A compressed or cooled mixture need not equilibrate at room
       // temperature. Limit incoming mass by the final mixture pressure.
@@ -124,10 +141,10 @@ export class Pocket {
       for(let i=0;i<24;i++){
         const m=(lo+hi)*.5
         const p=(gas.weight+m*287.05)*(293.15+gas.sensible/(capacity+718*m))/gas.volume
-        if(p>ATM) hi=m
+        if(p>pressure) hi=m
         else lo=m
       }
-      gas.exchange(0,lo,stats)
+      pass(0,lo)
     }
   }
 }

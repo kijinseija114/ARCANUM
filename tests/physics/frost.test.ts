@@ -84,6 +84,23 @@ describe('水柱局部结冰、承重与断裂', () => {
     expect(cells.every(c => c.iceM >= .001 || (!c.loadN && !c.stressPa))).toBe(true)
   })
 
+  it('接触子步长变化时，静放石块的重量不能随求解次数变化',()=>{
+    const {frost,ball,cells,w,run}=bridge()
+    expect(run(41).loadN).toBeCloseTo(9.81,3)
+    for(const parts of [[.5,.5],[.1,.8,.1],[.001,.999],Array<number>(64).fill(1/64),[.699,.3,.001]]){
+      frost.prepare()
+      for(const part of parts){
+        w.timestep=DT*part
+        w.step()
+        frost.collect([ball])
+      }
+      w.timestep=DT
+      frost.resolve([ball])
+      expect(cells.reduce((n,c)=>n+c.loadN,0)).toBeCloseTo(9.81,3)
+      expect(run(1).loadN).toBeCloseTo(9.81,3)
+    }
+  })
+
   it('冲击使冰板断裂，未能承担的动量继续向下，碎冰保留原质量与热量', () => {
     const { cells, run, ball } = bridge(8, .03, .25)
     const before = cells.map(c => [c.kg, c.heatJ])

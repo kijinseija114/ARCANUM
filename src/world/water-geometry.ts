@@ -1,8 +1,9 @@
 import type { ChamberFrame } from '../contracts/world'
 import type { FieldOptions } from './field'
+import type { TiltedBox } from './member-shape'
 import type { Parcel } from './water'
 
-export type WaterBarrier = FieldOptions['obstacles'][number]
+export type WaterBarrier = FieldOptions['obstacles'][number]&{tilted?:TiltedBox}
 
 // The same X-major indexing and triangle diagonal as Rapier's 90 m heightfield.
 export function groundHeight(field: FieldOptions | undefined, x: number, z: number) {
@@ -18,6 +19,7 @@ export function groundHeight(field: FieldOptions | undefined, x: number, z: numb
 }
 
 interface Box {
+  tilted?:TiltedBox
   x: number; y: number; z: number
   hx: number; hy: number; hz: number
   c: number; s: number
@@ -42,7 +44,7 @@ export class WaterGeometry {
       obstacles.every((b, i) => {
         const p = this.previous[i]
         return b.x === p.x && b.z === p.z && b.base === p.base && b.height === p.height &&
-          b.halfX === p.halfX && b.halfZ === p.halfZ && b.yaw === p.yaw && b.open === p.open
+          b.halfX === p.halfX && b.halfZ === p.halfZ && b.yaw === p.yaw && b.open === p.open && b.tilted === p.tilted
       })) return
     this.chamberMask = mask
     this.previous = obstacles.map(b => ({ ...b }))
@@ -53,7 +55,7 @@ export class WaterGeometry {
       // terrain. The world supplies absolute bottom elevations, including 0.
       const base = b.base ?? -100
       if (base >= b.height) continue
-      this.add(b.x, (b.height + base) / 2, b.z, b.halfX, (b.height - base) / 2, b.halfZ, b.yaw)
+      this.add(b.x, (b.height + base) / 2, b.z, b.halfX, (b.height - base) / 2, b.halfZ, b.yaw,b.tilted)
     }
     for (const { ruptured, center: c, half: h } of chambers) {
       if (ruptured) continue
@@ -67,9 +69,9 @@ export class WaterGeometry {
     }
   }
 
-  private add(x: number, y: number, z: number, hx: number, hy: number, hz: number, yaw = 0) {
+  private add(x: number, y: number, z: number, hx: number, hy: number, hz: number, yaw = 0,tilted?:TiltedBox) {
     const c = Math.cos(yaw), s = Math.sin(yaw)
-    const box = { x, y, z, hx, hy, hz, c, s }
+    const box = { x, y, z, hx, hy, hz, c, s, tilted }
     // Include a full step at 48 m/s plus the maximum film radius.
     const dx = Math.abs(c) * hx + Math.abs(s) * hz + 1
     const dz = Math.abs(c) * hz + Math.abs(s) * hx + 1
@@ -85,12 +87,31 @@ export class WaterGeometry {
 
   // Reject pressure links crossing a plate. The three crossed slabs must
   // intersect at the same point along the segment.
-  blocked(p: Pick<Parcel, 'x' | 'y' | 'z'>, q: Pick<Parcel, 'x' | 'y' | 'z'>) {
-    const boxes = this.bins.get(bin(p.x, p.z))
+  blocked(p: Pick<Parcel, 'x' | 'y' | 'z'>, q: Pick<Parcel, 'x' | 'y' | 'z'>,between=false) {
+    if(!between)return this.crosses(p,q,bin(p.x,p.z),false)
+    // Longer heat rays can traverse multiple spatial bins. Test the whole
+    // ray in each so a blocker at a subsegment boundary is never skipped.
+    const n=Math.ceil(Math.max(Math.abs(q.x-p.x),Math.abs(q.z-p.z)))||1
+    let previous:number|undefined
+    for(let i=0;i<=n;i++){
+      const key=bin(p.x+(q.x-p.x)*i/n,p.z+(q.z-p.z)*i/n)
+      if(key!==previous&&this.crosses(p,q,key,true))return true
+      previous=key
+    }
+    return false
+  }
+
+  private crosses(p: Pick<Parcel, 'x'|'y'|'z'>,q: Pick<Parcel, 'x'|'y'|'z'>,key:number,between:boolean) {
+    const boxes = this.bins.get(key)
     if (!boxes) return false
     for (const b of boxes) {
       const y = p.y - b.y, v = q.y - p.y
       if (Math.abs(y) > b.hy + Math.abs(v)) continue
+      if(b.tilted){
+        const cut=b.tilted.sweep(p,q.x-p.x,v,q.z-p.z)
+        if(cut&&(!between||cut.first>EPS&&cut.last<1-EPS))return true
+        continue
+      }
       const dx = p.x - b.x, dz = p.z - b.z
       const x = dx * b.c - dz * b.s, z = dx * b.s + dz * b.c
       const u = (q.x - p.x) * b.c - (q.z - p.z) * b.s
@@ -100,7 +121,9 @@ export class WaterGeometry {
       if (u) { lo = Math.max(lo, (-Math.sign(u) * b.hx - x) / u); hi = Math.min(hi, (Math.sign(u) * b.hx - x) / u) }
       if (v) { lo = Math.max(lo, (-Math.sign(v) * b.hy - y) / v); hi = Math.min(hi, (Math.sign(v) * b.hy - y) / v) }
       if (w) { lo = Math.max(lo, (-Math.sign(w) * b.hz - z) / w); hi = Math.min(hi, (Math.sign(w) * b.hz - z) / w) }
-      if (lo <= hi) return true
+      // A ray connecting two surfaces begins/ends inside their own
+      // footprints. They must not screen one another from their own heat.
+      if (lo <= hi && (!between || lo>EPS&&hi<1-EPS)) return true
     }
     return false
   }
@@ -114,6 +137,23 @@ export class WaterGeometry {
     for (let pass = 0; pass < 6; pass++) {
       let time = 1, nx = 0, ny = 0, nz = 0
       for (const b of boxes) {
+        if(b.tilted){
+          const cut=b.tilted.sweep(p,dx,dy,dz,radius,half)
+          if(!cut)continue
+          if(cut.gap>0){
+            p.x+=(cut.gap+EPS)*cut.nx
+            p.y+=(cut.gap+EPS)*cut.ny
+            p.z+=(cut.gap+EPS)*cut.nz
+            time=-1
+            break
+          }
+          if(cut.first<0||cut.first>time)continue
+          time=cut.first
+          nx=cut.nx
+          ny=cut.ny
+          nz=cut.nz
+          continue
+        }
         const { c, s } = b
         const y = p.y - b.y, hy = b.hy + half
         if (Math.abs(y) > hy + Math.abs(dy)) continue

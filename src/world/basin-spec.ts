@@ -9,6 +9,8 @@ export interface BasinSpec {
   bank?: 'stone' | 'brook' | 'shore' | 'garden' | 'forge'
   /** Per-column rise from the reference bed, up to the rim of a carved pool. */
   bedM?: readonly number[]
+  /** Independent masonry spans along the two long banks, in columns. */
+  bankCells?: number
   pipe?: PipeSpec
   /** Initial ice thickness by column. Float equilibrium, already included in depthM. */
   iceM?: readonly number[]
@@ -54,16 +56,27 @@ export function basinGeometry(specs: readonly BasinSpec[] = []) {
     if (Math.abs(x)+a+WALL > 45 || Math.abs(z)+b+WALL > 45) throw new Error('水槽越过场地边界')
     if (basins.some(o => Math.abs(x-o.center.x) < a+o.nx*o.dx/2+2*WALL &&
       Math.abs(z-o.center.z) < b+o.nz*o.dx/2+2*WALL)) throw new Error('水槽平面不能重叠')
+    const span = scalar(s.bankCells ?? Math.max(nx,nz),'堤段格数',1,40)
+    if (!Number.isInteger(span) || s.bankCells && Math.ceil(Math.max(nx,nz)/span)>12)
+      throw new RangeError('分段堤岸需要整数格数，每侧至多 12 段')
     const oil = copyOilSeeds(s.oil, center, nx, nz, dx)
     if(s.bank && !['stone','brook','shore','garden','forge'].includes(s.bank)) throw new RangeError('未知的岸边材质')
     basins.push({ center, nx, nz, dx, rimM, depthM, temperatureC, strengthPa, iceM, pipe, ...(oil ? {oil} : {}),
-      ...(bedM?{bedM}:{}),...(s.bank?{bank:s.bank}:{}) })
+      ...(s.bankCells?{bankCells:span}:{}),...(bedM?{bedM}:{}),...(s.bank?{bank:s.bank}:{}) })
     // A natural bank is the existing walkable heightfield. Its exposed
     // dry rim must not add an invisible, rectangular building collider.
     if(s.bank==='shore' || s.bank==='garden') continue
     const panel = { base:y, height:y+rimM, part:'wall' as const, strengthPa }
-    for (const sign of [-1,1]) walls.push({...panel,x:x+sign*(a+WALL/2),z,halfX:WALL/2,halfZ:b})
-    for (const sign of [-1,1]) walls.push({...panel,x,z:z+sign*(b+WALL/2),halfX:a+WALL,halfZ:WALL/2})
+    const sidesX = nx>nz ? Math.ceil(nx/span) : 1, sidesZ = nz>=nx ? Math.ceil(nz/span) : 1
+    for (const sign of [-1,1]) for(let i=0;i<sidesZ;i++){
+      const l=Math.round(i*nz/sidesZ)*dx, r=Math.round((i+1)*nz/sidesZ)*dx
+      walls.push({...panel,x:x+sign*(a+WALL/2),z:sidesZ===1?z:z-b+(l+r)/2,halfX:WALL/2,halfZ:(r-l)/2})
+    }
+    for (const sign of [-1,1]) for(let i=0;i<sidesX;i++){
+      const l=Math.round(i*nx/sidesX)*dx-(i===0 ? WALL : 0)
+      const r=Math.round((i+1)*nx/sidesX)*dx+(i===sidesX-1 ? WALL : 0)
+      walls.push({...panel,x:sidesX===1?x:x-a+(l+r)/2,z:z+sign*(b+WALL/2),halfX:(r-l)/2,halfZ:WALL/2})
+    }
     if (y > 0) walls.push({x,z,base:y-WALL,height:y,halfX:a+WALL,halfZ:b+WALL,furnishing:true})
   }
   return { basins, walls }

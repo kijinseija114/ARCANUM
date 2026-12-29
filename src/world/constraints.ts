@@ -105,6 +105,13 @@ export class Constraints {
     }
   }
 
+  constrained(body:Body){
+    if(this.gravity.has(body)||this.orbits.has(body))return true
+    for(const rope of this.ropes.values())if(rope.a===body||rope.b===body)return true
+    for(const orbit of this.orbits.values())if(orbit.center===body)return true
+    return false
+  }
+
   remove(body: Body) {
     this.gravity.delete(body)
     for (const [key, rope] of this.ropes) {

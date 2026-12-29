@@ -6,11 +6,14 @@ import type { Atmosphere } from './atmosphere'
 import type { Basin } from './basin'
 import { phase } from './enthalpy'
 import type { FieldOptions } from './field'
+import type { Outdoors } from './outdoors'
+import type { EnergyLedger } from './energy'
+import { kinetic } from './dynamics'
 import { AMBER } from './fuel'
 import { oilContactBody, SurfaceLayer } from './surface-fire'
 import { Parcel } from './water'
 import { WaterGeometry, type WaterBarrier } from './water-geometry'
-import { applyWaterHeat, waterState } from './water-heat'
+import { applyWaterHeat, flashBudget, waterState } from './water-heat'
 
 const { density, cp } = AMBER
 const position = (p:Parcel) => vec3(p.x,p.y,p.z)
@@ -19,6 +22,7 @@ const capacity = 384
 
 class Drop extends SurfaceLayer {
   floating = false
+  remainder?:Vec3
   readonly p:Parcel
   constructor(point:Vec3,u:Vec3,kg:number,heatJ:number,burning:boolean,readonly id:number) {
     super(kg,heatJ)
@@ -51,10 +55,36 @@ export class GroundOil {
   private readonly geometry:WaterGeometry
   private readonly drops:Drop[]=[]
   private nextId=1
+  private reserved=0
+  private outside?:Outdoors
+  private ledger?:EnergyLedger
   constructor(field:FieldOptions|undefined,private readonly basins:readonly Basin[]) {
     this.geometry=new WaterGeometry(field)
     this.geometry.rebuild([])
     for (const b of basins) b.oil.outlet=(...args)=>this.release(...args)
+  }
+
+  connect(out:Outdoors,ledger:EnergyLedger){
+    this.outside=out
+    this.ledger=ledger
+    out.grid.frontier.oilPort={
+      reserve:()=>{
+        if(this.drops.length+this.reserved>=capacity)return false
+        this.reserved++
+        return true
+      },
+      accept:d=>{
+        this.reserved--
+        const drop=new Drop(d.entry,d.velocity,d.kg,d.heatJ,d.burning,this.nextId++)
+        if(d.spread){
+          drop.p.grounded=true
+          drop.p.reshape()
+          drop.p.y=d.entry.y
+        }
+        drop.remainder=d.position
+        this.drops.push(drop)
+      },
+    }
   }
 
   release(point:Vec3,u:Vec3,kg:number,heatJ:number,burning=false) {
@@ -75,7 +105,7 @@ export class GroundOil {
       p.resize(d.kg/density)
       return true
     }
-    if (this.drops.length>=capacity) return false
+    if (this.drops.length+this.reserved>=capacity) return false
     this.drops.push(new Drop(point,u,kg,heatJ,burning,this.nextId++))
     return true
   }
@@ -147,20 +177,59 @@ export class GroundOil {
     return support
   }
 
-  private move(d:Drop,water:readonly WaterCell[],bodies:Map<number,Body>) {
+  private onStream(d:Drop,dt:number,stats:MatterStats){
+    if(!this.outside?.water.present)return
+    const {grid,water}=this.outside,p=d.p
+    const i=grid.at(p.x,p.z)
+    if(i<0||grid.channel[i]||water.kg[i]<.5)return
+    const top=water.stage(i)
+    if(p.y-p.depth/2>top+.002||this.geometry.blocked(p,vec3(p.x,top,p.z)))return
+    p.grounded=true
+    p.y=top+p.depth/2
+    p.vy=0
+    const drag=water.skim(i,p,d.kg,dt)
+    this.ledger!.recordLoss('waterDragJ',Math.max(0,drag-water.dissipate(i,drag,stats,this.outside.air)))
+    return i
+  }
+
+  private move(d:Drop,water:readonly WaterCell[],bodies:Map<number,Body>,stats:MatterStats) {
     const p=d.p
+    const grid=this.outside?.grid
+    if(d.remainder){
+      const to=d.remainder
+      p.radius=Math.min(.006,p.radius)
+      this.geometry.move(p,to.x-p.x,to.y-p.y,to.z-p.z)
+      d.remainder=undefined
+    }
     const steps=Math.min(32,Math.max(1,Math.ceil(DT*Math.hypot(p.vx,p.vy,p.vz)/.045)))
     const dt=DT/steps
     let w:WaterCell|undefined
+    let stream:number|undefined
     for (let n=0;n<steps;n++) {
       const bottom=p.y-p.depth/2
+      const start=grid?.frontier.connected&&grid.at(p.x,p.z)>=0?position(p):undefined
+      const spread=p.grounded
       p.vy-=9.81*dt
       // The deformable contact line can overlap a wall. Its centre must
       // still sweep against the wall and cannot flow through a closed gate.
       p.radius=Math.min(.006,p.radius)
       this.geometry.move(p,p.vx*dt,p.vy*dt,p.vz*dt)
+      if(start&&grid&&grid.at(p.x,p.z)<0){
+        const mechanicalJ=kinetic(d.kg,velocity(p))+9.81*d.kg*p.y
+        const transfer=grid.frontier.oil(start,{position:position(p),velocity:velocity(p),
+          kg:d.kg,heatJ:d.energy,burning:d.burning||d.spark,spread,mechanicalJ})
+        if(transfer){
+          this.ledger!.exchangeWork(-mechanicalJ)
+          return true
+        }
+        if(transfer===false){
+          if(Math.abs(p.x)>=grid.radius){p.vx=0;p.x=start.x}
+          if(Math.abs(p.z)>=grid.radius){p.vz=0;p.z=start.z}
+        }
+      }
       if (this.capture(d)) return true
       w=this.wet(p,water,bottom)
+      stream=w?undefined:this.onStream(d,dt,stats)
       if (w) {
         const impulse=(1-Math.exp(-18*dt))*d.kg*w.kg/(d.kg+w.kg)
         const x=(w.velocity.x-p.vx)*impulse, z=(w.velocity.z-p.vz)*impulse
@@ -173,14 +242,14 @@ export class GroundOil {
         const b=bodies.get(w.source.id)
         if (b?.flowing && b.handle.generation===w.source.generation)
           b.rigid.applyImpulse(vec3(-x,0,-z),true)
-      } else if (p.grounded) {
+      } else if (stream===undefined&&p.grounded) {
         p.vx*=Math.exp(-1.6*dt)
         p.vz*=Math.exp(-1.6*dt)
       }
       p.reshape()
     }
-    d.floating=!!w
-    return w
+    d.floating=!!w||stream!==undefined
+    return w??stream
   }
 
   private contact(d:Drop,bodies:Map<number,Body>,stats:MatterStats) {
@@ -202,8 +271,9 @@ export class GroundOil {
     this.links(stats)
     let kept=0
     for (const d of this.drops) {
-      const w=this.move(d,water,bodies)
-      if (w===true) continue
+      const support=this.move(d,water,bodies,stats)
+      if (support===true) continue
+      const w=typeof support==='number'?undefined:support
       const solid=this.contact(d,bodies,stats)
       const owner=w && bodies.get(w.source.id)
       let deposit:((q:number)=>number)|undefined
@@ -211,11 +281,31 @@ export class GroundOil {
         const s=phase(waterState(w))
         applyWaterHeat(owner,w,d.exchangeContact(s.temperatureC,s.capacity,180,stats))
         deposit=q=>{ applyWaterHeat(owner,w,q); return q }
+      } else if (typeof support==='number'&&this.outside) {
+        const i=support,{water:sheet,air}=this.outside
+        const spray=(k:number,kg:number,m:MatterStats,work:number)=>{
+          air.spray(k,sheet.depth(k),kg,m,work)
+          this.outside!.invalidateAir()
+        }
+        deposit=q=>sheet.absorb(i,q,stats,spray)
+        const hot=d.temperatureC,cold=sheet.temperature(i)
+        const q=d.exchangeContact(cold,4180*(sheet.kg[i]+sheet.soil[i]),180,stats)
+        const flash=flashBudget(q,hot,d.temperatureC,cold)
+        const accepted=q>=0?sheet.absorb(i,q,stats,spray,flash):-sheet.release(i,-q,0)
+        d.energy+=q-accepted
+        stats.contactJ-=Math.abs(q-accepted)
       } else if (solid) {
         deposit=q=>{ solid.heat+=q; return q }
       }
-      const p=d.p, air=gas.at(vec3(p.x,p.y+d.depth/2+.0001,p.z))
-      d.react(air,stats,d.area*density*.06,deposit)
+      const p=d.p,point=vec3(p.x,p.y+d.depth/2+.0001,p.z),air=gas.at(point)
+      if(!air&&gas.outdoors)d.spark ||= gas.outdoors.wick(point)
+      d.react(air,stats,d.area*density*.06,deposit,
+        !air&&gas.outdoors?(kg,lit)=>gas.filmOxygen(point,kg,lit):undefined,
+        !air&&gas.outdoors?{point,out:gas.outdoors}:undefined)
+      if(!air&&d.powerW&&gas.outdoors){
+        const q=d.powerW*DT
+        stats.ambientJ-=gas.outdoors.firebrand(vec3(p.x,p.y,p.z),.3*q,q,stats,true)
+      }
       if (d.kg>0) {
         p.resize(d.kg/density)
         this.drops[kept++]=d

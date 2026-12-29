@@ -1,4 +1,5 @@
-import { AMBIENT_C, WATER_LATENT_VAPOR_J_KG, type MatterStats } from '../contracts/materials'
+import { AMBIENT_C, AMBIENT_OXYGEN, WATER_LATENT_VAPOR_J_KG, type MatterStats } from '../contracts/materials'
+import type {VapourLoad} from '../contracts/outdoors'
 import { color, vec3, type Vec3 } from '../contracts/values'
 import type { ChamberFrame, WaterCell, WorldEffect } from '../contracts/world'
 import { DT, isField, type Body } from './arena'
@@ -12,7 +13,7 @@ import { AMBER, FuelPools, type FuelPoolSpec } from './fuel'
 import { OccupiedVolume, type LiquidDomain } from './gas-volume'
 
 export const ATM = 101325
-export const FRESH_O2 = .2095
+export const FRESH_O2 = AMBIENT_OXYGEN
 const R_AIR = 287.05, R_STEAM = 461.5, R_OXYGEN = 259.84
 const ROOM = 273.15 + AMBIENT_C
 const CV_AIR = 718
@@ -99,6 +100,7 @@ export class Chamber {
   }
   get boilingC() { return boilingPoint(this.pressure) }
   get oxygen() { return this.oxygenKg * R_OXYGEN / this.weight }
+  get steamFraction() { return this.steam * R_STEAM / this.weight }
   get burnBudget() { return Math.max(0, this.oxygenKg - MIN_O2 * this.weight / R_OXYGEN) * HEAT_PER_OXYGEN_KG }
   get gasBurnBudget() {
     if (!this.fuelVaporKg || !this.gasFuelJ) return this.burnBudget
@@ -119,13 +121,32 @@ export class Chamber {
       integrity: this.integrity, outflowKgS: this.outflow }
   }
 
+  // exchange() has already admitted a reference mass of dry outside air.
+  // Swap out its equivalent gas volume. The oxygen deficit comes from the
+  // same exterior sample, so steam dilution cannot be charged a second time.
+  inhale(a:{smoke:number;heatJ:number;missing:number;vapours?:VapourLoad}){
+    this.smokeKg+=a.smoke
+    this.sensible+=a.heatJ
+    const mix=a.vapours
+    if(mix){
+      this.steam+=mix.steamKg
+      this.fuelVaporKg+=mix.fuelVaporKg
+      this.gasFuelJ+=mix.gasFuelJ
+      const displaced=(mix.steamKg*R_STEAM+mix.fuelVaporKg*AMBER.gasR)/R_AIR
+      this.dry=Math.max(this.fuelVaporKg,this.dry+mix.fuelVaporKg-displaced)
+    }
+    this.oxygenKg=Math.max(0,this.oxygenKg-a.missing)
+  }
+
   // Remove each constituent in proportion to its partial inventory. Incoming
   // room air carries zero sensible heat on the chosen reference scale.
-  exchange(fraction: number, incoming: number, stats: MatterStats) {
+  exchange(fraction: number, incoming: number, stats: MatterStats, routedSmoke=false) {
     const steam = this.steam * fraction
     this.outflow += (this.steam + this.dry) * fraction / DT
     stats.escapedSteamKg += steam
-    stats.escapedSmokeKg = (stats.escapedSmokeKg ?? 0) + this.smokeKg * fraction
+    // A street cell or a facade port already owns the exhaust. It
+    // counts as escaped only if it actually leaves the modelled air.
+    if(!routedSmoke)stats.escapedSmokeKg=(stats.escapedSmokeKg??0)+this.smokeKg*fraction
     stats.escapedFuelJ = (stats.escapedFuelJ ?? 0) + this.gasFuelJ * fraction
     if (this.fuelVaporKg) stats.escapedFuelKg = (stats.escapedFuelKg ?? 0) + this.fuelVaporKg * fraction
     this.smokeKg *= 1 - fraction
@@ -201,6 +222,7 @@ export class Chamber {
 }
 
 export class Atmosphere {
+  outdoors?:import('./outdoors').Outdoors
   readonly cells: Chamber[]
   readonly fuel: FuelPools
   private displacement?: OccupiedVolume[]
@@ -236,27 +258,56 @@ export class Atmosphere {
     }
     for (const v of this.displacement) v.update(stats,dry.get(v.cell))
   }
+  exteriorOxygen(p:Vec3){
+    const out=this.outdoors
+    return FRESH_O2*(out&&out.air.layer(p)>=0?out.air.oxygen(out.grid.at(p.x,p.z),p.y):1)
+  }
   canBurn(b: Body) {
-    return (b.airFraction??1)>1e-6 && (this.at(b.position)?.oxygen ?? FRESH_O2) > (b.burning ? MIN_O2 + 1e-8 : .155)
+    const p=b.airPort??b.position
+    return (b.airFraction??1)>1e-6 && (this.at(p)?.oxygen ?? this.exteriorOxygen(p)) >
+      (b.burning ? MIN_O2 + 1e-8 : .155)
+  }
+  // Called only for an exposed film. A finite room has its own vapour
+  // reaction and must never draw a second time from the exterior.
+  filmOxygen(p:Vec3,requested:number,lit:boolean){
+    if(!this.outdoors)return requested
+    if(this.exteriorOxygen(p)<=(lit?MIN_O2+1e-8:.155))return 0
+    const air=this.outdoors.air
+    return air.draw(air.layer(p),requested,MIN_O2/FRESH_O2)
   }
 
   // Concurrent fires draw proportionally from one finite oxygen budget.
   burn(fires: Map<Body, number>, stats: MatterStats) {
-    const demand = new Map<Chamber, number>()
-    for (const [body, q] of fires) {
-      const c = this.at(body.position)
-      if (c) demand.set(c, (demand.get(c) ?? 0) + q)
+    if(!fires.size)return
+    const outdoor=this.outdoors?.air
+    const pool=(body:Body)=>{
+      const p=body.airPort??body.position
+      return this.at(p)??outdoor?.layer(p)??-1
     }
-    const ratios = new Map<Chamber, number>()
-    for (const [cell, q] of demand) {
-      const used = Math.min(q, cell.burnBudget)
-      ratios.set(cell, used / q)
-      cell.oxygenKg -= used / HEAT_PER_OXYGEN_KG
+    const demand=new Map<Chamber|number,number>()
+    for(const [body,q] of fires){
+      const c=pool(body)
+      demand.set(c,(demand.get(c)??0)+q)
+    }
+    const ratios=new Map<Chamber|number,number>()
+    for(const [cell,q] of demand){
+      let used=q
+      if(typeof cell==='number'){
+        if(cell>=0&&outdoor){
+          const need=q/HEAT_PER_OXYGEN_KG
+          const taken=outdoor.draw(cell,need,MIN_O2/FRESH_O2)
+          if(taken<need)used=taken*HEAT_PER_OXYGEN_KG
+        }
+      }else{
+        used=Math.min(q,cell.burnBudget)
+        cell.oxygenKg-=used/HEAT_PER_OXYGEN_KG
+      }
+      ratios.set(cell,q?used/q:0)
     }
     for (const [body, q] of fires) {
-      const c = this.at(body.position)
-      const actual = c ? q * ratios.get(c)! : q
-      if (c) exhaust(c, actual, stats)
+      const c=pool(body)
+      const actual=q*ratios.get(c)!
+      if (typeof c!=='number') exhaust(c, actual, stats)
       fires.set(body, actual)
       stats.oxygenUsedKg += actual / HEAT_PER_OXYGEN_KG
     }
@@ -270,7 +321,7 @@ export class Atmosphere {
     for (const b of bodies) {
       if (wet) this.fuel.contact(b, stats, this)
       if (b.spent || b.liquid || b.airFraction===0 || (!b.burning && !b.heat) || b.role === 'obstacle' || b.role === 'floor') continue
-      const cell = this.at(b.position)
+      const cell = this.at(b.airPort??b.position)
       if (!cell) continue
       evolve(cell, b, stats)
       if (b.burning || phase(b).temperatureC >= 480 || (b.material === 'Plasma' && b.heat >= 16)) cell.hot = true
@@ -301,6 +352,12 @@ export class Atmosphere {
       } else {
         stats.ambientJ += q
         stats.escapedSteamKg += kg
+        const out=this.outdoors
+        if(out){
+          const i=out.grid.at(point.x,point.z)
+          out.air.steam(i,point.y-out.grid.bed[i],kg,stats,q-kg*STEAM_BASE)
+          out.invalidateAir()
+        }
       }
       if (kg > .000001) effects.push({ type: 'steam', position: vec3(point.x, point.y, point.z),
         strength: kg, radius, color: TINT })

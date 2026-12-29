@@ -8,6 +8,7 @@ import type { Outflow } from './basin'
 import { DT } from './arena'
 import { PROPERTIES, type MatterStats } from '../contracts/materials'
 import { ATM, type Atmosphere } from './atmosphere'
+import { exposedPort } from './gas-port'
 import { displacePlugs, HydraulicCircuit, partition } from './pockets'
 import { AMBER } from './fuel'
 import { Cargo as Cell, Pocket, rho, iceRatio, oilRatio, transport } from './cargo'
@@ -107,6 +108,7 @@ type ReleaseOil=(p:Vec3,u:Vec3,kg:number,heat:number,burning:boolean)=>boolean
 interface Opening {
   c:Cell; dir:Vec3; center:Vec3
   kg:number; energy:number; momentum:Vec3; at:Vec3; age:number
+  exterior?:ReturnType<typeof exposedPort>
 }
 
 const g=vec3(0,-9.81,0)
@@ -391,17 +393,33 @@ export class Vessel {
         pocket.resize(stats)
       }
     }
-    for(const {c,dir,center} of this.holes) {
-      const pocket=c.pocket
+    const q=this.body.rotation(),position=this.body.translation()
+    const vertical=vent&&air?.outdoors&&rotate(q,vec3(0,1,0),true)
+    for(const hole of this.holes) {
+      const {c,dir,center}=hole,pocket=c.pocket
       const {wet,area}=this.aperture(c,dir)
-      if((1-wet)*area>1e-12)pocket.openings++
+      const point=vent&&air?plus(position,rotate(q,center)):undefined
+      const room=point?air?.at(point):undefined
+      if(vent){
+        hole.exterior=undefined
+        if(point&&!room&&air?.outdoors&&vertical){
+          // Project both tangents of the moving square onto world Y.
+          const normal=rotate(q,dir)
+          const span=Math.abs(vertical.x)+Math.abs(vertical.y)+Math.abs(vertical.z)-Math.abs(normal.y)
+          hole.exterior=exposedPort(air.outdoors,point,normal,.5*this.spec.dx*Math.max(0,span),wet,area)
+        }
+      }
+      // Liquid inside and the external flood can obstruct the same
+      // part of a slot. Only the remaining common gap carries gas.
+      const open=hole.exterior?.open??1,breathing=Math.min(open,1-wet)
+      if(breathing*area>1e-12)pocket.openings++
       if(!vent)continue
-      const outside=air?.at(plus(this.body.translation(),rotate(this.body.rotation(),center)))
-      let port=pocket.ports.get(outside)
-      if(!port) {port={dry:0,wet:0};pocket.ports.set(outside,port)}
-      port.dry+=(1-wet)*area
-      port.wet+=wet*area
-      if(this.spec.reliefPa && this.lid<1 && pocket.gas.pressure-(outside?.pressure??ATM)>=this.spec.reliefPa) {
+      const peer=room??hole.exterior
+      let port=pocket.ports.get(peer)
+      if(!port) {port={dry:0,wet:0};pocket.ports.set(peer,port)}
+      port.dry+=breathing*area
+      port.wet+=(open-breathing)*area
+      if(this.spec.reliefPa && this.lid<1 && pocket.gas.pressure-(hole.exterior?.backPressure??room?.pressure??ATM)>=this.spec.reliefPa) {
         this.lid=1
         this.relief=true
       }
@@ -489,7 +507,7 @@ export class Vessel {
       const interfaceHead=c.base+c.span*c.waterVolume/this.cap-bottom
       const waterFace=c.oil.kg<1e-8 ? face : c.available<1e-8 ? 0 :
         Math.abs(sign)>side ? (sign<0?face:0) : Math.max(0,Math.min(face,interfaceHead/span))
-      const dp=c.pocket.gas.pressure-(air?.at(port)?.pressure??ATM)
+      const dp=c.pocket.gas.pressure-(h.exterior?.backPressure??air?.at(port)?.pressure??ATM)
       const flux=(density:number,head:number,portion:number,inventory:number)=>{
         const drive=head-.5*Math.min(head,dx*side)+dp/density
         if(drive<=0 || portion<=0) return
@@ -546,7 +564,7 @@ export class Vessel {
         const gas=p.gas
         return {center:plus(r.translation(),rotate(r.rotation(),p.localCenter())),volumeM3:gas.volume,
           pressurePa:gas.pressure,oxygen:gas.oxygen,temperatureC:gas.temperature-273.15,
-          steamKg:gas.steam,fuelVaporKg:gas.fuelVaporKg,gasFuelJ:gas.gasFuelJ,gasJ:gas.heat,
+          steamKg:gas.steam,smokeKg:gas.smokeKg,fuelVaporKg:gas.fuelVaporKg,gasFuelJ:gas.gasFuelJ,gasJ:gas.heat,
           gasBurnJ:gas.gasBurnJ,dryKg:gas.dry,oxygenKg:gas.oxygenKg,openings:p.openings}
       }),
       oilKg:this.oilKg,oilJ:this.cells.reduce((s,c)=>s+c.oil.energy,0),iceKg:this.iceKg,

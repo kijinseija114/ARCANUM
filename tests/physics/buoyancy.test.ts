@@ -3,7 +3,7 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import { vec3 } from '../../src/contracts'
 import { createFieldWorld } from '../../src/world'
 import { DT, spawn, type Body } from '../../src/world/arena'
-import { Buoyancy } from '../../src/world/buoyancy'
+import { Buoyancy, hull, submerged, wettedArea } from '../../src/world/buoyancy'
 import { Parcel } from '../../src/world/water'
 import { WaterGeometry } from '../../src/world/water-geometry'
 
@@ -74,6 +74,44 @@ describe('水团和刚体冲量交换', () => {
       expect(b.buoyancyN).toBe(0)
       expect(b.displacedM3).toBe(0)
     })
+  })
+
+  it('浅吃水方体的浮心在浸水段中点，翻转后也不会露出水面',()=>{
+    trial(b=>{
+      for(const angle of [0,Math.PI/2,Math.PI]){
+        b.rigid.setRotation({x:0,y:0,z:Math.sin(angle/2),w:Math.cos(angle/2)},true)
+        const h=hull(b,b.position)
+        const wet=submerged(h,-.048)
+        expect(wet.fraction).toBeCloseTo(.02,6)
+        expect(wet.arm.y).toBeCloseTo(-.049,6)
+        expect(wet.arm.x).toBeCloseTo(0,6)
+        expect(wet.arm.z).toBeCloseTo(0,6)
+      }
+    })
+  })
+
+  it('箱底刚入水时底面已湿，侧面仅浸到水线，斜置的两段面积互补',()=>{
+    trial(b=>{
+      const h=hull(b,b.position)
+      expect(wettedArea(h,-.051)).toBe(0)
+      expect(wettedArea(h,-.048)).toBeCloseTo(.01+4*.1*.002,10)
+      expect(wettedArea(h,0)).toBeCloseTo(.03,10)
+      b.rigid.setRotation({x:.2,y:-.4,z:.4,w:.8},true)
+      const tilted=hull(b,b.position)
+      let prior=0
+      for(let j=-10;j<=10;j++){
+        const d=j*.01
+        const a=wettedArea(tilted,d)
+        expect(a).toBeGreaterThanOrEqual(prior)
+        expect(a+wettedArea(tilted,-d)).toBeCloseTo(.06,9)
+        prior=a
+      }
+    })
+    trial(b=>{
+      const h=hull(b,b.position)
+      expect(wettedArea(h,-.04)).toBeCloseTo(2*Math.PI*.05*.01,10)
+      expect(wettedArea(h,1)).toBeCloseTo(4*Math.PI*.05**2,10)
+    },'Stone')
   })
 
   it('旋转方体改变浮心，左右倾斜产生方向相反的扭矩', () => {

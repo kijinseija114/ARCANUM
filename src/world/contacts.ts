@@ -7,10 +7,11 @@ import { sceneRole, type Body } from './arena'
 import { copy } from './guards'
 import { damageable } from './magic'
 import { substance } from './enthalpy'
+import type { Intercept } from './swept-contact'
 
 const MAX_EVENTS = DEFAULT_BUDGET.events
 const STILL = { x: 0, y: 0, z: 0 }
-interface Pair { a: Body; b: Body }
+interface Pair { a: Body; b: Body; event?:CollisionEvent; loss?:number }
 
 // A thin heightfield can fall entirely between two successive poses, even
 // with CCD enabled. Clamp fast objects to the first surface on their solved
@@ -64,7 +65,15 @@ function contact(world: RAPIER.World, a: Body, b: Body): CollisionEvent {
       point = vec3(p.x - a.size * normal.x, p.y - a.size * normal.y, p.z - a.size * normal.z)
     }
   }
-  const v = a.incoming, u = b.incoming
+  // A toppling beam can strike at its tip with a nearly stationary
+  // centre of mass. Use the local contact velocity, v + omega cross r.
+  const approach=(body:Body)=>{
+    const v=body.incoming,w=body.falling?.spin
+    if(!w)return v
+    const x=point!.x-body.position.x,y=point!.y-body.position.y,z=point!.z-body.position.z
+    return vec3(v.x+w.y*z-w.z*y,v.y+w.z*x-w.x*z,v.z+w.x*y-w.y*x)
+  }
+  const v = approach(a), u = approach(b)
   // The normal points from b toward a. Separating contacts do no impact damage.
   const speed = Math.max(0, (u.x - v.x) * normal.x + (u.y - v.y) * normal.y + (u.z - v.z) * normal.z)
   return { kind: 'CollisionEvent', entity: a.handle, other: b.handle, point, normal, speed }
@@ -72,8 +81,8 @@ function contact(world: RAPIER.World, a: Body, b: Body): CollisionEvent {
 
 export function collectContacts(world: RAPIER.World, queue: RAPIER.EventQueue, colliders: Map<number, Body>,
   strike: (source: Body, target: Body, event: CollisionEvent) => void,
-  impact?: (a: Body, b: Body, speed: number) => void) {
-  const pairs: Pair[] = []
+  impact?: (a: Body, b: Body, speed: number,loss?:number) => void,hits?:Intercept[]) {
+  const pairs: Pair[] = hits?.filter(h=>h.event)??[]
   // Keep at most one impact per summon independently of the VM callback cap.
   // Simultaneous starts prefer a damageable target, then the lowest handle.
   const shots = new Map<Body, { target: Body; event?: CollisionEvent }>()
@@ -90,7 +99,7 @@ export function collectContacts(world: RAPIER.World, queue: RAPIER.EventQueue, c
     let a = colliders.get(first), b = colliders.get(second)
     // A flowing sample's rigid body is only its aggregate spell handle.
     // Its individual parcels own all contacts, including impacts at height.
-    if (!a || !b || a.flowing || b.flowing || (!a.dynamic && !b.dynamic)) return
+    if (!a || !b || a.flowing || b.flowing || (!a.dynamic && !b.dynamic && !a.falling && !b.falling)) return
     if (!a.dynamic || (b.dynamic && a.handle.id > b.handle.id)) [a, b] = [b, a]
     // Don't wake a spell for six initially resting props touching the floor.
     if (a.role === 'test' && b.role === 'floor' && Math.abs(a.incoming.y) < 0.25) return
@@ -108,13 +117,21 @@ export function collectContacts(world: RAPIER.World, queue: RAPIER.EventQueue, c
     const { a, b } = pair
     if (previous?.a === a && previous.b === b) continue
     previous = pair
+    if(!a.dynamic&&!b.dynamic){
+      // Internal scenery pairs never consume the player's VM event quota.
+      const event=contact(world,a,b)
+      impact?.(a,b,event.speed)
+      if(event.speed>1.15&&impacts.length<MAX_EVENTS)
+        impacts.push({type:'debris',position:event.point,strength:event.speed,color:(a.falling?a:b).color})
+      continue
+    }
     const mirrored = sceneRole(b.role)
     total += mirrored ? 2 : 1
     capped ||= total > MAX_EVENTS
     // The VM queue can overflow without insulating physical objects from damage.
     if (capped && (!impact || !substance(a.material) || !substance(b.material))) continue
-    const event = contact(world, a, b)
-    impact?.(a, b, event.speed)
+    const event = pair.event??contact(world, a, b)
+    impact?.(a, b, event.speed,pair.loss)
     if (capped) continue
     const first = shots.get(a), second = shots.get(b)
     if (first?.target === b) first.event = event

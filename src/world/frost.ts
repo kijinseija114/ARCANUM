@@ -2,6 +2,7 @@ import RAPIER from '@dimforge/rapier3d-compat'
 import { PROPERTIES } from '../contracts/materials'
 import { vec3, type Vec3 } from '../contracts/values'
 import type { Body } from './arena'
+import {plateBands,type Bend} from './plate-bands'
 import { Floes, type FrostFace, type FloeOutlet } from './floes'
 
 export interface FrostCell {
@@ -77,12 +78,12 @@ interface Tile {
   y: number
   h: number
   touching: Set<Body>
+  loadedThickness?: number
 }
 interface Support { body: Body; i: number; impulse: number }
 
 // A curvature stencil stores B*w, scaled by grid pitch squared. With
 // K = spring + sum(B' D B / dx²), only the active sheet needs a solve.
-interface Bend { i: number; a: number; b: number; center: number; stiffness: number }
 function deflection(spring: Float64Array, bends: Bend[], force: Float64Array) {
   const n = force.length
   const w = new Float64Array(n)
@@ -219,9 +220,26 @@ export class Frost {
     }
   }
 
+  // Sum impulses for the whole field tick. A fast collision elsewhere
+  // may force the rigid solver to refresh its contacts many times before
+  // the sheet flexes. Only the last manifold survives a call to step().
+  private supports?:Support[]
+  private previousStep=0
+  collect(bodies:Iterable<Body>){
+    if(!this.tiles.size)return
+    const all=this.supports??=[]
+    for(const hit of this.loads(bodies)){
+      const old=all.find(h=>h.i===hit.i&&h.body===hit.body)
+      if(old)old.impulse+=hit.impulse
+      else all.push(hit)
+    }
+  }
+
   private loads(bodies: Iterable<Body>) {
     const hits: Support[] = []
-    const n = this.physics.numSolverIterations
+    const n=this.physics.numSolverIterations,step=this.physics.timestep
+    const warm=this.previousStep/step
+    this.previousStep=step
     for (const body of bodies) {
       if (!body.dynamic || body.flowing || body.collider.isSensor()) continue
       this.physics.contactPairsWith(body.collider, other => {
@@ -233,10 +251,10 @@ export class Frost {
           for (let j = 0; j < m.numContacts(); j++) impulse += ny * m.contactImpulse(j)
         })
         if (!impulse) return
-        // Rapier's persisted manifold includes one warm-start substep.
-        // First-contact impulses already cover just this tick.
-        if (this.tiles.get(i)!.touching.has(body)) impulse *= n / (n + 1)
-        this.cells[i].loadN += impulse / this.physics.timestep
+        // A persisted manifold carries one solver slice from the
+        // previous interval. Its duration changes at a split contact.
+        // A first impact has no such contribution.
+        if (this.tiles.get(i)!.touching.has(body)) impulse *= n / (n + warm)
         hits.push({ i, body, impulse })
       })
     }
@@ -292,7 +310,8 @@ export class Frost {
   }
 
   /** Integrate bearing reactions after solving contacts, before updating incoming velocities. */
-  resolve(bodies: Iterable<Body>, foot?: IceFoot) {
+  resolve(bodies: Iterable<Body>, foot?: IceFoot,
+    contact?:(body:Body,index:number,area:number,thinning:number)=>void) {
     this.refundJ=0
     const bearing = this.footsteps(foot)
     if(!this.tiles.size) {
@@ -301,7 +320,24 @@ export class Frost {
     }
     const active=Array.from(bodies)
     this.floes.impact(active,this.physics.timestep)
-    const hits = this.loads(active)
+    const hits = this.supports??this.loads(active)
+    this.supports=undefined
+    for(const hit of hits)this.cells[hit.i].loadN+=hit.impulse/this.physics.timestep
+    if (contact) {
+      // Only a loaded contact bridges the air gap above a sheet. Spread
+      // a body's footprint over the tiles that actually support it.
+      for(const tile of this.tiles.values()) if(!tile.touching.size) tile.loadedThickness=undefined
+      if(hits.length) {
+        const count=new Map<Body,number>()
+        for(const {body} of hits) count.set(body,(count.get(body)??0)+1)
+        for(const {body,i} of hits) {
+          const tile=this.tiles.get(i)!
+          tile.loadedThickness??=tile.h
+          const face=(body.shape==='Cube'?4:Math.PI)*body.size**2
+          contact(body,i,Math.min(this.area,face/count.get(body)!),Math.max(0,tile.loadedThickness-tile.h))
+        }
+      }
+    }
     if (!hits.length && !bearing) return
     const { nx, nz, area, cells } = this
     const spring = new Float64Array(cells.length).fill(RHO * G * area)
@@ -329,7 +365,9 @@ export class Frost {
       // Local punching shear also applies to a one-cell patch.
       c.stressPa = Math.abs(c.loadN) / (4 * this.dx * h)
     }
-    const w = deflection(spring, bends, force)
+    const w = Math.min(nx,nz)<=16
+      ? plateBands(nx,spring,bends,force)
+      : deflection(spring,bends,force)
     for (const t of bends) {
       const c = cells[t.i]
       const moment = t.stiffness * curvature(t, w)

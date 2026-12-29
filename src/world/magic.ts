@@ -159,7 +159,8 @@ export function pressure(body: Body, from: Vec3, budget: number) {
 }
 
 export function hit(source: Body, target: Body, event: CollisionEvent, bodies: Iterable<Body>,
-  ledger: MagicLedger, onCharacterWork?: (joules:number)=>void): WorldEffect | undefined {
+  ledger: MagicLedger, onCharacterWork?: (joules:number)=>void,
+  onSurfaceHeat?: (residual:number)=>number): WorldEffect | undefined {
   const plasma = source.shape === 'Plasma'
   const direct = damageable(target) ? source.mass * event.speed ** 2 / 8 : 0
   const joules = plasma ? source.heat : source.charge * JOULES_PER_MP
@@ -215,6 +216,9 @@ export function hit(source: Body, target: Body, event: CollisionEvent, bodies: I
     const blast = isField(source.shape) ? mana / 2 * falloff : heat / 32
     if (damageable(body)) damage += applyDamage(body, body === target ? direct : 0, blast)
   }
+  // Only residual energy can be intercepted at the actual contact.
+  // Never charge a second time for heat/pressure already sent to bodies.
+  if(onSurfaceHeat)delivered+=onSurfaceHeat(Math.max(0,joules-delivered-mechanical))
   ledger.energy('deliveredJ', delivered)
   ledger.energy('pressureJ', mechanical)
   ledger.energy('dissipatedJ', joules - delivered - mechanical)

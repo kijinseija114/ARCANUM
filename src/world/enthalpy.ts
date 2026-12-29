@@ -82,7 +82,7 @@ export function conductSensible(b: Sample, t: number, capacity: number, limit: n
   return sign*boundedExchange(cap,q=>sign*(phase(b,b.heat-sign*q).temperatureC-t)>=q/capacity)
 }
 
-function boundedExchange(hi: number, positive:(joules:number)=>boolean) {
+export function boundedExchange(hi: number, positive:(joules:number)=>boolean) {
   let lo=0
   if (positive(hi)) return hi
   for (let i = 0; i < 32; i++) {

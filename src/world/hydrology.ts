@@ -11,6 +11,8 @@ import { WaterFlow, type WaterBarrier, type WaterSample } from './water'
 // actual three-dimensional parcels without colliding at an imaginary centre.
 export class Hydrology {
   private flow: WaterFlow
+  get airWorkJ(){return this.flow.airWorkJ}
+  get lostJ(){return this.flow.lostJ}
   private buoyancy = new Buoyancy()
   private release = new Map<Body, Vec3>()
   private gravityDrive = new Map<Body, Vec3>()

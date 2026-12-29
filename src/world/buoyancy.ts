@@ -1,4 +1,5 @@
-import { vec3 } from '../contracts/values'
+import { vec3,type Vec3 } from '../contracts/values'
+import { WOOD_DENSITY } from '../contracts/materials'
 import { DT, MAX_SPEED, type Body } from './arena'
 import { minus, norm, plus, scale } from './dynamics'
 import type { XYZ } from './guards'
@@ -6,23 +7,32 @@ import type { Parcel } from './water'
 import type { WaterGeometry } from './water-geometry'
 
 const RHO = 1000, G = 9.81
-const materialDensity = { Wood: 600, Glass: 2500, Ice: 917, Rock: 2650, Metal: 7800 }
+const materialDensity = { Wood: WOOD_DENSITY, Glass: 2500, Ice: 917, Rock: 2650, Metal: 7800 }
 const clamp = (x: number, max = 1) => Math.max(0, Math.min(max, x))
 const dot = (a: XYZ, b: XYZ) => a.x * b.x + a.y * b.y + a.z * b.z
 const cross = (a: XYZ, b: XYZ) => vec3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
 
-interface Hull {
-  b: Body
+export interface HullShape {
   axes: XYZ[]
   half: XYZ
   radius: number
   volume: number
-  travel: XYZ
   sphere: boolean
 }
 
+interface Hull extends HullShape {
+  b: Body
+  travel: XYZ
+}
+
 export function hull(b: Body, previous: XYZ): Hull {
-  const q = b.rigid.rotation()
+  return { ...hullShape(b,b.rigid.rotation()), b, travel:minus(b.position,previous) }
+}
+
+// A receiver must be able to test the incoming hull against its water
+// surface before allocating a rigid body in the neighbouring world.
+export function hullShape(b:Pick<Body,'shape'|'material'|'size'|'halfHeight'|'openStack'|'measuredHull'|'mass'>,
+  q:XYZ & {w:number}):HullShape {
   const axes = [vec3(1, 0, 0), vec3(0, 1, 0), vec3(0, 0, 1)].map(v => {
     const t = scale(cross(q, v), 2)
     return plus(v, plus(scale(t, q.w), cross(q, t)))
@@ -33,31 +43,71 @@ export function hull(b: Body, previous: XYZ): Hull {
   // Oversized legacy models retain their original Rapier colliders. Only
   // the hydraulic solid volume is rescaled, at unchanged aspect ratio.
   const density = b.material in materialDensity ? materialDensity[b.material as keyof typeof materialDensity] : 0
-  const volume = density && !b.measuredHull ? Math.min(nominal, b.mass / density) : nominal
-  const k = Math.cbrt(volume / nominal)
+  // Water between loose logs does not contribute buoyancy. Spread their
+  // solid volume over the stack instead of shrinking it to a dry core.
+  // The bottom row now exchanges heat even in shallow water.
+  const volume = density && (b.openStack || !b.measuredHull) ? Math.min(nominal, b.mass / density) : nominal
+  const k = b.openStack ? 1 : Math.cbrt(volume / nominal)
   a *= k
   h *= k
-  return { b, axes, half: vec3(a, h, a), sphere, volume,
-    radius: sphere ? a : Math.hypot(a, h, a), travel: minus(b.position, previous) }
+  return { axes, half: vec3(a, h, a), sphere, volume,
+    radius: sphere ? a : Math.hypot(a, h, a) }
 }
 
 // Resolve the current waterline even on the first combustion step. Loose
 // parcels have no common level, so use their last integrated displacement.
-export function airFraction(b:Body,level?:number) {
-  if(level===undefined && !b.displacedM3)return 1
+export function airContact(b:Body,level?:number):{fraction:number;point?:Vec3;area?:number} {
+  if(level===undefined && !b.displacedM3)return {fraction:1}
   const h=hull(b,b.position)
-  if(level===undefined)return 1-clamp((b.displacedM3??0)/h.volume)
-  if(level<=b.position.y-h.radius)return 1
-  return 1-submerged(h,level-b.position.y).fraction
+  if(level===undefined)return {fraction:1-clamp((b.displacedM3??0)/h.volume)}
+  const y=level-b.position.y
+  return y<=-h.radius?{fraction:1}:dryContact(h,y,submerged(h,y))
+}
+
+// The dry and submerged first moments about the centre sum to zero.
+// A tilted raft can release its plume in a different cell from its keel.
+// Keep the volume fraction (fuel stock) separate from the exposed area
+// (heat flux) and use the same footprint weights as the hydraulic solve.
+export function dryContact(h:Hull,y:number,sub:ReturnType<typeof submerged>,covered=wettedArea(h,y)){
+  const wet=clamp(sub.fraction),fraction=1-wet
+  if(fraction<=1e-12)return {fraction:0,area:0}
+  if(!wet)return {fraction:1}
+  const point=minus(h.b.position,scale(sub.arm,wet/fraction))
+  const area=Math.max(0,wettedArea(h,h.radius*2)-covered)
+  return {fraction,point,area}
+}
+
+// Surface wetted by a horizontal free surface. A shallow draft can
+// cover the entire bottom face of a crate, even though the displaced
+// volume and its frontal area facing a horizontal current are small.
+export function wettedArea(h:HullShape,level:number){
+  if(h.sphere)return 2*Math.PI*h.radius*clamp(level+h.radius,2*h.radius)
+  // A uniform point on a rectangular face has a vertical offset equal
+  // to the sum of two uniforms on [-u,u] and [-v,v]. The submerged
+  // share is the exact integral of that trapezoidal density.
+  function below(d:number,u:number,v:number){
+    const large=Math.max(u,v),small=Math.min(u,v)
+    if(large<1e-12)return d>0?1:0
+    const span=large+small-Math.abs(d)
+    const tail=span<=0?0:span<2*small?span*span/(8*large*small):(span-small)/(2*large)
+    return d<0?tail:1-tail
+  }
+  const {x,y,z}=h.half
+  const a=x*Math.abs(h.axes[0].y),b=y*Math.abs(h.axes[1].y),c=z*Math.abs(h.axes[2].y)
+  const pair=(arm:number,u:number,v:number)=>below(level-arm,u,v)+below(level+arm,u,v)
+  return 4*(y*z*pair(a,b,c)+x*z*pair(b,a,c)+x*y*pair(c,a,b))
 }
 
 function local(h: Hull, v: XYZ) {
   return vec3(dot(h.axes[0], v), dot(h.axes[1], v), dot(h.axes[2], v))
 }
 
-// The spherical cap is analytic. Midpoint integration in the rotating
-// box also gives the horizontal lever arm of the displaced volume.
-export function submerged(h: Hull, level: number) {
+// A tilted box has independent uniform coordinates along its axes.
+// Integrate volume and first moments below the plane together. Sort
+// the projected spans to integrate the shortest one without dividing
+// by a nearly horizontal edge. The waterplane is continuous through
+// a roll, even when two axes exchange their order.
+export function submerged(h: HullShape, level: number) {
   const r = h.radius
   if (level >= r) return { fraction: 1, arm: vec3(0, 0, 0) }
   if (h.sphere) {
@@ -65,20 +115,53 @@ export function submerged(h: Hull, level: number) {
     const fraction = d ** 2 * (3 * r - d) / (4 * r ** 3)
     return { fraction, arm: vec3(0, -r + d * (8 * r - 3 * d) / (4 * (3 * r - d)), 0) }
   }
-  const [a, b, c] = h.axes
-  const { x, y, z } = h.half
-  const cell = (x * Math.abs(a.y) + y * Math.abs(b.y) + z * Math.abs(c.y)) / 4
-  let sum = 0, X = 0, Y = 0, Z = 0
-  for (let i = -3; i <= 3; i += 2) for (let j = -3; j <= 3; j += 2) for (let k = -3; k <= 3; k += 2) {
-    const u = i * x / 4, v = j * y / 4, w = k * z / 4
-    const height = a.y * u + b.y * v + c.y * w
-    const weight = clamp(.5 + (level - height) / (2 * cell))
-    sum += weight
-    X += weight * (a.x * u + b.x * v + c.x * w)
-    Y += weight * height
-    Z += weight * (a.z * u + b.z * v + c.z * w)
+  const [a,b,c]=h.axes,{x,y,z}=h.half
+  const u=x*Math.abs(a.y),v=y*Math.abs(b.y),w=z*Math.abs(c.y)
+  if(u>=v&&u>=w)return v>=w?cutBox(level,a,x,b,y,c,z):cutBox(level,a,x,c,z,b,y)
+  if(v>=w)return u>=w?cutBox(level,b,y,a,x,c,z):cutBox(level,b,y,c,z,a,x)
+  return u>=v?cutBox(level,c,z,a,x,b,y):cutBox(level,c,z,b,y,a,x)
+}
+
+// Integrals of (x - c*t)₊², its cube and the centred first moment
+// over 0 <= t <= 1. The polynomial branch also covers c=0.
+function wedge(x:number,c:number){
+  if(x<=0)return {area:0,cube:0,moment:0}
+  if(x<c){
+    const area=x*x*(x/(3*c))
+    return {area,cube:.75*x*area,moment:area*(x/(4*c)-.5)}
   }
-  return { fraction: sum / 64, arm: scale(vec3(X, Y, Z), 1 / (sum || 1)) }
+  const y=x-.5*c
+  return {area:y*y+c*c/12,cube:y*(y*y+c*c/4),moment:-y*c/6}
+}
+
+function cutBox(level:number,u:XYZ,x:number,v:XYZ,y:number,w:XYZ,z:number){
+  const a=2*x*Math.abs(u.y),b=2*y*Math.abs(v.y),c=2*z*Math.abs(w.y)
+  // By central symmetry the two complementary caps have opposite
+  // moments. Evaluate only the smaller cap to avoid cancellation.
+  const h=.5*(a+b+c)-Math.abs(level)
+  if(h<=0)return {fraction:level>0?1:0,arm:vec3(0,0,0)}
+  let f,mu,mv,mw
+  if(h>=b+c){
+    // Every line parallel to the long axis intersects the waterplane.
+    f=.5-Math.abs(level)/a
+    mu=.5*(f*(f-1)+(b*b+c*c)/(12*a*a))
+    mv=-b/(12*a)
+    mw=-c/(12*a)
+  }else{
+    // Integrate triangular sections, clipping their two far edges.
+    // The corner beyond both edges cannot lie in the smaller cap.
+    const all=wedge(h,c),i=wedge(h-a,c),j=wedge(h-b,c)
+    const area=all.area-i.area-j.area,scale=1/(2*a*b)
+    const first=(all.cube-i.cube-j.cube)/3
+    f=area*scale
+    mu=(first/a-i.area-.5*area)*scale
+    mv=(first/b-j.area-.5*area)*scale
+    mw=(all.moment-i.moment-j.moment)*scale
+  }
+  const fraction=level>0?1-f:f
+  const k=2/(fraction||1)
+  const l=k*mu*x*Math.sign(u.y),m=k*mv*y*Math.sign(v.y),n=k*mw*z*Math.sign(w.y)
+  return {fraction,arm:vec3(l*u.x+m*v.x+n*w.x,l*u.y+m*v.y+n*w.y,l*u.z+m*v.z+n*w.z)}
 }
 
 // Inverse effective mass in the direction of the impulse. The second

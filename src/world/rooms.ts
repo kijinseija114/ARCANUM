@@ -1,9 +1,11 @@
+import { airBand } from '../contracts/outdoors'
 import { vec3, type Vec3 } from '../contracts/values'
 import type { AirFrame, WorldEffect } from '../contracts/world'
 import { oxidise } from './smoke'
-import { AMBIENT_C, WATER_LATENT_VAPOR_J_KG, type MatterStats } from '../contracts/materials'
+import { AMBIENT_C, AMBIENT_OXYGEN, WATER_LATENT_VAPOR_J_KG, type MatterStats } from '../contracts/materials'
 import { DT } from './arena'
 import { ATM, Chamber } from './atmosphere'
+import { exchangeOutside } from './gas-port'
 import { enclosures, type Box, type Panel, type Throat, type Volume } from './enclosure'
 import { PanelLoads, type LiquidHead, type ProfileAt } from './panel-loads'
 import type { BasinSpec } from './basin-spec'
@@ -69,15 +71,20 @@ function swap(a: Parcel, b: Parcel, out: number, back: number) {
 }
 
 export class Rooms {
+  outdoors?:import('./outdoors').Outdoors
+  facade?:import('./facade').Facade
   readonly cells: Parcel[]
   readonly panels: Panel[]
   readonly links: Throat[]
   readonly index = new Map<Box, Panel>()
   private readonly loads: PanelLoads[]
+  private readonly pressures=new Map<Throat,number>()
+  private readonly parcels=new Map<number,Parcel[]>()
   private readonly jets: Jet[] = []
   // Applied across a real opening, for precisely one 60 Hz step.
   private readonly drives=new Map<Throat,number>()
   private active: Throat[] = []
+  private readonly lips=new Map<Throat,Vec3>()
   private reverse = false
   private idle = true
   constructor(boxes: readonly Box[], basins: readonly BasinSpec[] = []) {
@@ -85,6 +92,19 @@ export class Rooms {
     this.panels = panels
     this.links = links
     this.cells = volumes.map(v => new Parcel(v))
+    // Chamber geometry is fixed even when liquid displaces the gas. Keep
+    // candidates in cut-cell order so ties on a wall resolve as before.
+    for(const cell of this.cells){
+      const {center:p,half:r}=cell.geometry
+      const dx=Math.abs(cell.c)*r.x+Math.abs(cell.s)*r.z+2e-7
+      const dz=Math.abs(cell.c)*r.z+Math.abs(cell.s)*r.x+2e-7
+      for(let z=Math.floor((p.z-dz)/2);z<=Math.floor((p.z+dz)/2);z++)
+        for(let x=Math.floor((p.x-dx)/2);x<=Math.floor((p.x+dx)/2);x++){
+          const key=256*z+x,bin=this.parcels.get(key)
+          if(bin)bin.push(cell)
+          else this.parcels.set(key,[cell])
+        }
+    }
     const faces = new Map<Panel, Throat[]>()
     for (const p of panels) faces.set(p,[])
     for (const e of links) if (e.panel) faces.get(e.panel)!.push(e)
@@ -93,7 +113,10 @@ export class Rooms {
     this.connect()
   }
 
-  at(p: Vec3) { return this.cells.find(cell => cell.contains(p)) }
+  at(p: Vec3) {
+    const bin=this.parcels.get(256*Math.floor(p.z/2)+Math.floor(p.x/2))
+    if(bin)for(let i=0;i<bin.length;i++)if(bin[i].contains(p))return bin[i]
+  }
   panelAt(p: Vec3) {
     let best = .221, found: Panel | undefined
     for (const panel of this.panels) {
@@ -112,6 +135,9 @@ export class Rooms {
       if (b < 0) { queue.push(a); this.cells[a].sealed = false }
       else { neighbors[a].push(b); neighbors[b].push(a) }
     }
+    // A newly opened facade has no cached street samples until its
+    // first exchange. Still air inside must not prevent that first step.
+    if(queue.length&&this.facade)this.idle=false
     for (let i = 0; i < queue.length; i++) for (const j of neighbors[queue[i]]) {
       if (this.cells[j].sealed) { this.cells[j].sealed = false; queue.push(j) }
     }
@@ -136,6 +162,7 @@ export class Rooms {
   sample(p: Vec3, wind: Vec3) {
     const cell = this.at(p)
     let source = cell
+    if(!cell&&this.outdoors) wind=this.outdoors.air.sample(p,wind)
     let v = cell?.velocity ?? wind
     let closest = Infinity
     for (const j of this.jets) {
@@ -155,7 +182,11 @@ export class Rooms {
 
   private openArea(e:Throat) {
     const a=this.cells[e.a],b=this.cells[e.b]
-    return e.normal.y ? e.area : e.area*Math.min(a.volume/a.shellVolume,b ? b.volume/b.shellVolume : 1)
+    if(e.normal.y)return e.area
+    const outer=b?b.volume/b.shellVolume:this.outdoors?
+      this.outdoors.air.aperture(this.exterior(e),a.geometry.half.y).open:
+      this.facade?.face(e,a,a.geometry.center)?.dry??1
+    return e.area*Math.min(a.volume/a.shellVolume,outer)
   }
 
   /** An actuator disk spanning the free portion of a real opening.
@@ -204,20 +235,46 @@ export class Rooms {
     return {impulse,work,recoil:recoil(impulse)}
   }
 
+  private exterior(e:Throat){
+    let p=this.lips.get(e)
+    if(p)return p
+    // Sample the individual cut face, including its elevation, rather
+    // than repeatedly draining the voxel at the middle of a tall panel.
+    const a=this.cells[e.a].geometry.center,g=this.outdoors!.grid
+    for(let dist=.31;dist<=1.51;dist+=.3){
+      p=plus(a,scale(e.normal,e.length+dist))
+      const i=g.at(p.x,p.z)
+      if(i<0||!(g.interior[i]&(1<<airBand(p.y-g.bed[i]))))break
+    }
+    this.lips.set(e,p!)
+    return p!
+  }
+
   private transfer(e: Throat, wind: Vec3, stats: MatterStats, dt: number, first: boolean) {
     const a = this.cells[e.a], b = this.cells[e.b]
-    const rhoA = (a.dry + a.steam) / a.volume, rhoB = b ? (b.dry + b.steam) / b.volume : rho0
-    const windNormal = b ? 0 : dot(wind, e.normal)
-    const pA = a.pressure, pB = b?.pressure ?? ATM - .5 * rho0 * windNormal * Math.abs(windNormal)
+    const exterior=!b&&this.outdoors?this.outdoors.air.aperture(this.exterior(e),e.normal.y?0:a.geometry.half.y).point:undefined
+    const outside=this.outdoors
+    const street=b?undefined:this.facade?.face(e,a,a.geometry.center)
+    const temperature=exterior?outside!.air.temperature(exterior):street?.temperature??AMBIENT_C
+    const rhoA=(a.dry+a.steam)/a.volume
+    const rhoB=b?(b.dry+b.steam)/b.volume:rho0*(273.15+AMBIENT_C)/(273.15+temperature)
+    const ambient=exterior?outside!.air.sample(exterior,wind):street?.wind??wind
+    const windNormal=b?0:dot(ambient,e.normal)
+    const staticPa=exterior?outside!.air.pressure(exterior):street?.pressure??0
+    const pA=a.pressure,pB=b?.pressure??ATM+staticPa-.5*rhoB*windNormal*Math.abs(windNormal)
     // Hydrostatic head at the common face. Use excess density relative to
     // outside, so a column of room-temperature air starts exactly at rest.
     const rise = e.normal.y * e.length * .5
     const bias=this.drives.get(e)??0
-    const dp = pA - pB - 9.81 * rise * (rhoA + rhoB - 2*rho0) + bias
+    const stack=(street||exterior)&&e.panel&&!e.normal.y?
+      9.81*(rhoB-rhoA)*(a.geometry.center.y-e.panel.center.y):0
+    const head = pA - pB - 9.81 * rise * (rhoA + rhoB - 2*rho0) + bias + stack
+    const dp = Math.abs(head)<1e-9 ? 0 : head
     const upstream = dp > 0 ? rhoA : rhoB
     // The flooded part of a vertical port cannot carry air. Geometry cuts
     // already align the vertical extent of the cell with window and sill.
-    const area = this.openArea(e)
+    const area = this.openArea(e)*(street?.areaFactor??1)
+    if(!area)return
     const speed = Math.sign(dp) * Math.min(90, .64 * Math.sqrt(2 * Math.abs(dp) / upstream))
     // Limit the volume transferred to the pressure equalisation point and
     // a local Courant bound. No subtraction can drain a donor completely.
@@ -235,11 +292,21 @@ export class Rooms {
     // The turbulent annulus entrains gas in both directions even after
     // closed-room pressure catches up to the fan. No extra oxygen source.
     const entrained=bias ? .28*Math.sqrt(Math.abs(bias)/(2*rho0)) : 0
-    const mixing = .12 / Math.max(.1, e.length) + .33 * buoyancy + .045 * Math.abs(speed) + (b ? 0 : .25) + entrained
+    const crossflow=street||exterior ? .14*Math.abs(windNormal) : 0
+    const mixing = .12 / Math.max(.1, e.length) + .33 * buoyancy + .045 * Math.abs(speed) + (b ? 0 : .25) + entrained+crossflow
     const exchange = Math.min(small * .14, area * dt * mixing)
     const out = exchange + Math.max(0, swept), back = exchange - Math.min(0, swept)
     if (b) swap(a, b, out/a.volume, back/b.volume)
-    else a.exchange(out/a.volume, rho0 * back, stats)
+    else if(exterior&&outside){
+      const change=exchangeOutside(a,outside,exterior,e.normal,{out,back,incomingKg:rhoB*back,swept,speed,dp},stats)
+      a.work-=Math.max(0,change.work)
+      if(e.panel)e.panel.smokeFlux+=change.inwardSmokeKg/DT
+    }else{
+      const k=out/a.volume
+      if(street)a.work-=street.vent(out,back,swept,speed,dp)
+      else if(e.panel)e.panel.smokeFlux-=a.smokeKg*k/DT
+      a.exchange(k,rhoB*back,stats,!!street)
+    }
 
     // Integrate the resolved face flux for the bulk field. Keep the faster
     // vena-contracta velocity confined to the vicinity of an actual hole.
@@ -263,12 +330,23 @@ export class Rooms {
     if (this.cells.length) this.exchangeGas(wind,stats)
     this.drives.clear()
     if (!this.panels.length) return
+    // A load grid can sample the same throat across several strips.
+    // All panels see one pressure field before any of them breaks.
+    this.pressures.clear()
     const gas = (e: Throat) => {
-      const normal = e.b < 0 ? dot(wind,e.normal) : 0
-      const dp = this.cells[e.a].pressure - (this.cells[e.b]?.pressure ?? ATM - .5*rho0*normal*Math.abs(normal))
+      const prior=this.pressures.get(e)
+      if(prior!==undefined)return prior
+      const p=e.b<0&&this.outdoors?this.exterior(e):undefined
+      const a=this.cells[e.a],street=e.b<0?this.facade?.face(e,a,a.geometry.center):undefined
+      const ambient=p?this.outdoors!.air.sample(p,wind):street?.wind??wind
+      const normal = e.b < 0 ? dot(ambient,e.normal) : 0
+      const staticPa=p?this.outdoors!.air.pressure(p):street?.pressure??0
+      const dp = this.cells[e.a].pressure - (this.cells[e.b]?.pressure ?? ATM+staticPa - .5*rho0*normal*Math.abs(normal))
       // At equal pressure, recomputing absolute pressure from density can
       // leave a few ulps of noise. A sensor must read zero in a resting room.
-      return Math.abs(dp) < 1e-9 ? 0 : dp
+      const pressure=Math.abs(dp)<1e-9?0:dp
+      this.pressures.set(e,pressure)
+      return pressure
     }
     // Sample all supports before any breach can change the boundary conditions.
     for (const support of this.loads) support.update(gas,liquid,surge,profile)
@@ -282,8 +360,12 @@ export class Rooms {
 
   private exchangeGas(wind: Vec3, stats: MatterStats) {
     this.jets.length = 0
-    if (this.idle && this.cells.every(c => (c.sealed || !norm(wind)) &&
-      c.steam === 0 && c.sensible === 0 && !c.gasFuelJ && !c.smokeKg && c.dry === c.initialAir && c.burnBudget > 0)) return
+    for(const panel of this.panels)panel.smokeFlux=0
+    if(this.idle&&this.cells.every(c=>(c.sealed||!norm(wind)&&!this.facade?.active)&&
+      !c.steam&&!c.sensible&&!c.gasFuelJ&&!c.smokeKg&&c.dry===c.initialAir&&!c.fuelVaporKg&&Math.abs(c.oxygen-AMBIENT_OXYGEN)<1e-9)){
+      const out=this.outdoors?.air
+      if(!out?.busy||!this.active.some(e=>e.b<0&&out.reaches(this.exterior(e))))return
+    }
     this.idle = false
     for (const c of this.cells) {
       c.flux.x = c.flux.y = c.flux.z = c.outflow = c.work = 0

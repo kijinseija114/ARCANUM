@@ -1,11 +1,12 @@
+import { movingJ } from './energy'
 import RAPIER from '@dimforge/rapier3d-compat'
 import { AMBIENT_C, PROPERTIES, SUBSTANCE, WATER_LATENT_VAPOR_J_KG, type MatterStats } from '../contracts/materials'
 import { JOULES_PER_MP, type WorldEffect, type WaterCell } from '../contracts/world'
 import type { Atmosphere, Chamber } from './atmosphere'
 import { type BodyKind, type Vec3 } from '../contracts/values'
-import { DT, MATERIALS, type Body } from './arena'
+import { comparePosition, DT, MATERIALS, type Body } from './arena'
 import { kinetic, minus, norm } from './dynamics'
-import { ambientHeat, coldEnergy, equilibrate, phase, stockFuel, substance, waterBoiling } from './enthalpy'
+import { ambientHeat, coldEnergy, conductionPort, conductSensible, equilibrate, phase, stockFuel, substance, waterBoiling } from './enthalpy'
 import { refreshWater, waterDiffusion, waterNodes, wettedGap, type WaterNode } from './water-heat'
 
 type HeatNode = Body | WaterNode
@@ -36,7 +37,16 @@ export function clearPath(walls: readonly Body[], from: Vec3, to: Vec3, range: n
   if (length > range) return false
   if (!walls.length || length < 1e-6) return true
   const ray = new RAPIER.Ray(from, d)
-  return !walls.some(w => w.collider.castRay(ray, 1, true) >= 0)
+  const x=(from.x+to.x)/2,y=(from.y+to.y)/2,z=(from.z+to.z)/2
+  const hx=Math.abs(d.x)/2,hy=Math.abs(d.y)/2,hz=Math.abs(d.z)/2
+  for(const w of walls){
+    // Cuboids in any pose fit inside sqrt(3) times their largest half
+    // extent. Reject distant streets without entering the physics engine.
+    const p=w.position,r=1.74*w.size+.002
+    if(Math.abs(p.x-x)>hx+r||Math.abs(p.z-z)>hz+r||Math.abs(p.y-y)>hy+r)continue
+    if(w.collider.castRay(ray,1,true)>=0)return false
+  }
+  return true
 }
 
 function surface(b: HeatNode) {
@@ -77,8 +87,8 @@ function precipitation(b: HeatNode, solids: Body[], walls: readonly Body[], rain
   return equilibrate(b, drop, capacity)
 }
 
-function air(b: HeatNode, wind: Vec3, stats: MatterStats, cell?: Chamber) {
-  const area=surface(b)*('cell' in b?1:b.airFraction??1)
+function air(b: HeatNode, wind: Vec3, stats: MatterStats, gas:Atmosphere, cell?: Chamber) {
+  const area='cell' in b?surface(b):b.dryArea??surface(b)*(b.airFraction??1)
   if(!area)return
   const state = phase(b)
   const t = 'cell' in b ? Math.min(b.boilingC, state.temperatureC) : state.temperatureC
@@ -91,11 +101,25 @@ function air(b: HeatNode, wind: Vec3, stats: MatterStats, cell?: Chamber) {
     b.heat -= q
     return
   }
-  if (t === AMBIENT_C) return
+  const port='cell' in b?b.position:b.airPort??b.position
+  const local=gas.outdoors?.air.thermalSite(port)
+  if (t===AMBIENT_C&&!local?.heatJ) return
   const velocity = 'cell' in b ? b.cell.velocity : b.rigid.linvel()
-  const h = 9 + 5 * Math.sqrt(norm(minus(velocity, wind)))
+  const h = 9 + 5 * Math.sqrt(norm(minus(velocity,gas.flowAt(port,wind))))
+  // The plume can heat a passing load, and a hot box can preheat the
+  // next voxel. Only radiation and convection beyond the resolved air
+  // leave the domain. A fully submerged body has no such exchange.
+  if(local){
+    const ta=AMBIENT_C+local.heatJ/local.capacity
+    const capacity=1/(1/state.capacity+1/local.capacity)
+    const limit=Math.abs(t-ta)*capacity*-Math.expm1(-h*area*DT/capacity)
+    const desired=conductSensible(b,ta,local.capacity,t>ta?Math.min(limit,b.heat):limit,1,360)
+    const moved=desired?local.exchange(desired):0
+    b.heat-=moved
+    stats.contactJ+=Math.abs(moved)
+  }
   const radiation = .83 * 5.67e-8 * ((273.15 + t) ** 4 - (273.15 + AMBIENT_C) ** 4)
-  const flux = (h * (t - AMBIENT_C) + radiation) * area * DT
+  const flux = ((local?0:h * (t - AMBIENT_C)) + radiation) * area * DT
   const q = Math.sign(flux) * Math.min(Math.abs(flux), Math.abs(b.heat - referenceHeat(b)))
   b.heat -= q
   stats.ambientJ += q
@@ -136,38 +160,44 @@ function soften(b: Body, effects: WorldEffect[], stats: MatterStats) {
 
 // Solid contacts can turn part of the relative kinetic energy actually lost
 // in the solve into damage and heat. Each body's loss may only be used once.
+// Both local impacts and contacts straddling two regions are limited
+// to the same share of measured loss for heating and damage.
+export function depositImpact(target:Body,q:number,stats:MatterStats){
+  const p=substance(target.material)
+  if(!p||!(q>0))return 0
+  if(target.falling)target.falling.deposit(.12*q)
+  else{
+    const { temperatureC, meltFraction } = phase(target)
+    const soft = target.material === 'Wood' ? Math.min(.8, Math.max(0, (temperatureC - 80) / 440)) : meltFraction
+    const threshold = target.thermalMass * p.strength * (1 - soft * .85)
+    if (!target.fragment && meltFraction < .95 && q > threshold * .035) {
+      target.integrity = Math.max(0, target.integrity - .8 * q / threshold)
+    }
+    target.heat += .12 * q
+  }
+  stats.impactJ+=.12*q
+  return .12*q
+}
+
 export function impactMeter(stats: MatterStats, strike?: (b: Body, work: number) => void) {
   const remaining = new Map<Body, number>()
-  function loss(b: Body) {
-    if (!b.dynamic) return 0
-    return remaining.get(b) ?? Math.max(0, kinetic(b.mass, b.incoming) - kinetic(b.mass, b.rigid.linvel()))
-  }
-  return (a: Body, b: Body, speed: number) => {
+  const net=(b:Body)=>b.falling ? b.falling.beforeJ-movingJ(b) :
+    b.dynamic ? kinetic(b.mass, b.incoming) - kinetic(b.mass, b.rigid.linvel()) : 0
+  return (a: Body, b: Body, speed: number,loss=Infinity) => {
     if (speed < .8 || !substance(a.material) || !substance(b.material)) return
-    const la = loss(a), lb = loss(b)
+    const da=net(a),db=net(b)
+    const la=remaining.get(a)??Math.max(0,da),lb=remaining.get(b)??Math.max(0,db)
     if (la + lb <= 0) return
-    const ma = a.mass, mb = b.mass
+    const ma = a.dynamic||a.falling?a.mass:0, mb = b.dynamic||b.falling?b.mass:0
     const reduced = ma && mb ? ma * mb / (ma + mb) : ma || mb
-    const gain = (x: Body) => Math.max(0, kinetic(x.mass, x.rigid.linvel()) - kinetic(x.mass, x.incoming))
-    const available = Math.min(.5 * reduced * speed * speed, la + lb - gain(a) - gain(b))
+    const available = Math.min(loss,.5 * reduced * speed * speed, la + lb + Math.min(0,da) + Math.min(0,db))
     if (available <= 0) return
     if (a.role === 'obstacle') strike?.(a, .5 * available)
     if (b.role === 'obstacle') strike?.(b, .5 * available)
     remaining.set(a, la * (1 - available / (la + lb)))
     remaining.set(b, lb * (1 - available / (la + lb)))
-    const targets = [a, b].filter(x => x.dynamic && x.role !== 'focus' && x.shape !== 'Crystal')
-    for (const target of targets) {
-      const p = substance(target.material)!
-      const q = available / targets.length
-      const { temperatureC, meltFraction } = phase(target)
-      const soft = target.material === 'Wood' ? Math.min(.8, Math.max(0, (temperatureC - 80) / 440)) : meltFraction
-      const threshold = target.thermalMass * p.strength * (1 - soft * .85)
-      if (!target.fragment && meltFraction < .95 && q > threshold * .035) {
-        target.integrity = Math.max(0, target.integrity - .8 * q / threshold)
-      }
-      target.heat += .12 * q
-      stats.impactJ += .12 * q
-    }
+    const targets = [a, b].filter(x => x.falling||x.dynamic && x.role !== 'focus' && x.shape !== 'Crystal')
+    for (const target of targets)depositImpact(target,available/targets.length,stats)
   }
 }
 
@@ -185,6 +215,9 @@ export function thermalStep(bodies: Iterable<Body>, walls: readonly Body[], wind
   const points: WaterNode[] = []
   let active = false
   for (const b of bodies) {
+    b.riverContact=undefined
+    b.wetContact=undefined
+    b.radiantContact=undefined
     if (b.role === 'floor' || b.role === 'obstacle' || b.role === 'character' || !substance(b.material)) continue
     if (b.heat || b.material === 'Ice' || b.burning || b.liquid || b.halfHeight !== (b.solidHalfHeight ?? b.size)) active = true
     const stream = b.flowing && streams.get(b.handle.id)
@@ -196,7 +229,10 @@ export function thermalStep(bodies: Iterable<Body>, walls: readonly Body[], wind
       b.boilingC = gas.at(b.position)?.boilingC ?? 100
     }
   }
-  if (!active && !snow && !gas.cells.length && !gas.rooms?.cells.length) return
+  if (!active && !snow && !gas.cells.length && !gas.rooms?.cells.length && !gas.outdoors?.air.busy) return
+  // Resolve competing claims on a finite pocket of air in the same
+  // order as the gas and liquid impulses on these bodies.
+  if(gas.outdoors&&solids.length>1)solids.sort(comparePosition)
   // Freeze neighbor states during each exchange pass. A new flame starts
   // contributing next step; iterating two sources cannot re-spend one packet.
   const changes = new Map<HeatNode, number>()
@@ -225,7 +261,7 @@ export function thermalStep(bodies: Iterable<Body>, walls: readonly Body[], wind
   const regions = new Map<Body, Chamber | undefined>()
   const temperatures = new Map<Body, number>()
   for (const b of solids) {
-    const cell = gas.at(b.position)
+    const cell = gas.at(b.airPort??b.position)
     regions.set(b, cell)
     // Sample once for all sources before any of them releases vapor.
     if (b.material === 'Ice') b.boilingC = cell?.boilingC ?? 100
@@ -265,7 +301,7 @@ export function thermalStep(bodies: Iterable<Body>, walls: readonly Body[], wind
         connect(a, b, (wet ? 1800 : 140 * k) * 4 * Math.min(a.size, b.size) ** 2 * (ta - tb))
       }
       if (!a.burning || tb > 1000) continue
-      const flow = gas.flowAt(a.position, wind)
+      const flow = gas.flowAt(a.airPort??a.position, wind)
       const drift = (offset.x * flow.x + offset.y * flow.y + offset.z * flow.z) / Math.max(.1, distance)
       const weight = .38 * (b.size / (b.size + gap)) ** 2 * Math.max(.25, Math.min(1.9, 1 + .15 * drift))
       nearby.push({ target: b, weight })
@@ -278,22 +314,38 @@ export function thermalStep(bodies: Iterable<Body>, walls: readonly Body[], wind
       const gap = wettedGap(p, a, reach)
       if (gap > reach || !clearPath(walls, a.position, p.position, Infinity)) continue
       if (gap <= .002) {
-        const watts = 1800 * Math.min(p.footprint, 4 * a.size ** 2) * Math.abs(ta - tb)
+        // A moving drop flattens into a thin film across the hot face.
+        // Approximate the renewing contact patch during this step. A
+        // stationary puddle keeps its original footprint. The shared
+        // equilibrium limiter below still bounds both heat reservoirs.
+        const speed=p.cell.grounded?0:norm(minus(p.cell.velocity,a.rigid.linvel()))
+        const spread=1+Math.min(42,speed*DT/.0016)
+        const area=Math.min(p.footprint*spread,4*a.size**2)
+        const watts = 1800 * area * Math.abs(ta - tb)
         if (ta > tb) connect(a, p, watts)
         else if (tb > ta) connect(p, a, watts)
       }
       if (!a.burning || tb > 1000) continue
-      const offset = minus(p.position, a.position), flow = gas.flowAt(a.position, wind)
+      const offset = minus(p.position, a.position), flow = gas.flowAt(a.airPort??a.position, wind)
       const drift = (offset.x * flow.x + offset.y * flow.y + offset.z * flow.z) / Math.max(.1, norm(offset))
       const weight = .38 * (p.cell.radius / (a.size + gap)) ** 2 * Math.max(.25, Math.min(1.9, 1 + .15 * drift))
       nearby.push({ target: p, weight })
       sum += weight
     }
     const q = flame.get(a) ?? 0
-    for (const { target, weight } of nearby) deposit(target, q * weight / Math.max(1, sum))
+    for (const { target, weight } of nearby) {
+      const received=q * weight / Math.max(1, sum)
+      deposit(target, received)
+      // Use the actual share after occlusion, exposure, wind and competing
+      // receivers. Nothing here ignites the neighbour or spends more heat.
+      if(!('cell' in target) && target.material==='Wood' && !target.burning &&
+        received>(target.radiantContact?.joules??0))
+        target.radiantContact={from:conductionPort(a),joules:received}
+    }
     const lost = q * Math.max(0, 1 - sum)
     if (chamber) chamber.sensible += lost * .25
-    stats.ambientJ += chamber ? lost * .75 : lost
+    const caught=!chamber&&q&&gas.outdoors?gas.outdoors.firebrand(a.airPort??a.position,lost*.64,q/.64,stats):0
+    stats.ambientJ += chamber ? lost * .75 : lost-caught
   }
   // Each node's update is a convex combination of its initial enthalpy
   // and its pairwise equilibria. A crowded cold body cannot become hotter
@@ -302,12 +354,14 @@ export function thermalStep(bodies: Iterable<Body>, walls: readonly Body[], wind
     const q = proposed / Math.max(1, conduct.get(from)!, conduct.get(to)!)
     deposit(from, -q)
     deposit(to, q)
+    if(!('cell' in from) && 'cell' in to && !to.cell.grounded && q>(from.wetContact?.joules??0))
+      from.wetContact={point:to.position,joules:q,medium:'spray'}
     if ('cell' in from && 'cell' in to) stats.diffusionJ = (stats.diffusionJ ?? 0) + q
     else stats.contactJ += q
   }
   function exchange(b: HeatNode, chamber?: Chamber) {
     b.heat += changes.get(b) ?? 0
-    air(b, gas.flowAt(b.position, wind), stats, chamber)
+    air(b, wind, stats, gas, chamber)
     if (!chamber && (rain || snow)) {
       const q = precipitation(b, solids, walls, rain, snow)
       b.heat -= q

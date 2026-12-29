@@ -8,7 +8,7 @@ import { materialReading, stockFuel } from './enthalpy'
 import { CHARACTER_HEIGHT, CHARACTER_RADIUS, type FieldCharacter, type FieldOptions } from './field'
 import { copy } from './guards'
 
-export const DT = 1 / 60
+export {DT} from '../contracts/world'
 export const MAX_SPEED = 48
 export const MAX_FORCE = 600
 export const FIELD_CAPACITY_J = 128
@@ -29,13 +29,25 @@ export const MATERIALS = {
 // The two light-weight shapes ignore one another, but still hit solid scenery.
 const TERRAIN = 1, SOLID = 2, SPARK = 4, CHARACTER = 8
 const terrainGroup = (TERRAIN << 16) | SOLID | SPARK
-const solidGroup = (SOLID << 16) | TERRAIN | SOLID | SPARK
+export const solidGroup = (SOLID << 16) | TERRAIN | SOLID | SPARK
 const sparkGroup = (SPARK << 16) | TERRAIN | SOLID
 const characterGroup = (CHARACTER << 16) | SOLID | SPARK
 const UPRIGHT = { x: 0, y: 0, z: 0, w: 1 }
 export const isField = (shape: BodyKind) => shape === 'Light' || shape === 'Shard'
 const isSpark = (shape: BodyKind) => isField(shape) || shape === 'Plasma'
 export const speedLimit = (body: Body) => body.shape === 'Plasma' ? 120 : MAX_SPEED
+
+// Dissipative contacts with the same small parcel are sequential.
+// Keep their order independent of handle allocation and region rebuilds.
+export function comparePosition(a:Body,b:Body){
+  return a.position.x-b.position.x||a.position.z-b.position.z||a.position.y-b.position.y
+}
+
+interface PressureLoad {
+  force:Vec3
+  torque:Vec3
+  rotation:{x:number;y:number;z:number;w:number}
+}
 
 export interface Body {
   packing?: SceneBody['packing']
@@ -50,15 +62,28 @@ export interface Body {
   material: Material
   thermalMass: number
   measuredHull?: boolean
+  openStack?: boolean
   verticalGuide?: boolean
   displacedM3?: number
   airFraction?: number
+  /** Centroid of the part above the free surface and its dry skin area. */
+  airPort?:Vec3
+  dryArea?:number
+  riverContact?:SceneBody['riverContact']
+  wetContact?: SceneBody['wetContact']
+  radiantContact?: SceneBody['radiantContact']
   buoyancyN?: number
+  /** Integrate both supports alongside gravity on the next solve. */
+  basinLoad?:PressureLoad
+  riverLoad?:PressureLoad
   boilingC?: number
   fuelJ: number
   burning: boolean
   liquid: boolean
   flowing?: boolean
+  // Mobile architecture retains a hidden terrain handle. The outdoor
+  // inventory owns its energy independently of ordinary summoned props.
+  falling?: { spin: Vec3; beforeJ:number; deposit:(joules:number)=>void }
   solidHalfHeight?: number
   halfHeight: number
   integrity: number
@@ -124,6 +149,9 @@ export function snapshot(body: Body): SceneBody {
   return {
     handle, role, shape, size, color,
     ...(body.packing ? {packing:body.packing}:{}),
+    ...(body.riverContact ? {riverContact:body.riverContact}:{}),
+    ...(body.wetContact ? {wetContact:body.wetContact}:{}),
+    ...(body.radiantContact ? {radiantContact:body.radiantContact}:{}),
     ...materialReading(body),
     flowing: body.flowing,
     massKg: body.mass, thermalJ: body.heat, stressPa: body.stressPa,
@@ -139,7 +167,7 @@ export function movingTarget(seconds: number): Vec3 {
   return vec3(5.4 + 1.8 * Math.sin(seconds * 0.9), 1.45, -5.8)
 }
 
-type Block = Pick<FieldOptions['obstacles'][number], 'halfX' | 'halfZ' | 'height' | 'yaw'> & Pick<FieldOptions, 'elevation'>
+type Block = Pick<FieldOptions['obstacles'][number], 'halfX' | 'halfZ' | 'height' | 'yaw'> & Pick<FieldOptions, 'elevation'> & { continuousSoil?: boolean }
 type Sample = Pick<FieldOptions['props'][number], 'size' | 'massKg' | 'verticalGuide'>
 type Spawn = [Body['role'], BodyKind, Vec3, Block?, { mass: number; size: number; material: Material; conjured: boolean }?, Sample?]
 export const SCENE: Spawn[] = [
@@ -191,7 +219,8 @@ export function spawn(world: RAPIER.World, handle: EntityHandle, ...[role, kind,
   const grid = block?.elevation
   const segments = grid ? Math.sqrt(grid.length) - 1 : 0
   const geometryDesc = terrain
-    ? (grid ? RAPIER.ColliderDesc.heightfield(segments, segments, grid, vec3(90, 1, 90))
+    ? (grid ? RAPIER.ColliderDesc.heightfield(segments, segments, grid, vec3(90, 1, 90),
+        block.continuousSoil ? RAPIER.HeightFieldFlags.FIX_INTERNAL_EDGES : undefined)
       : block ? RAPIER.ColliderDesc.cuboid(block.halfX, block.height / 2, block.halfZ)
       : RAPIER.ColliderDesc.cylinder(0.4, 14)).setCollisionGroups(terrainGroup)
     : character ? RAPIER.ColliderDesc.capsule(CHARACTER_HEIGHT / 2 - size, size).setCollisionGroups(characterGroup)

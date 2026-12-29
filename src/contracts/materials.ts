@@ -4,6 +4,8 @@ export const MATTER = ['Wood', 'Rock', 'Ice', 'Glass', 'Metal'] as const
 export type Substance = typeof MATTER[number]
 export type Material = Substance | 'Field' | 'Plasma'
 export const AMBIENT_C = 20
+export const WOOD_DENSITY = 600 // kg/m³ of solid timber, excluding air between logs
+export const AMBIENT_OXYGEN = .2095
 export const WATER_LATENT_VAPOR_J_KG = 2256000
 
 // Effective game materials. cp and liquidCp in J/(kg K), latent, fuel and
@@ -48,7 +50,12 @@ export interface MatterStats {
   oxygenUsedKg: number
   gasJ: number
   gasWorkJ: number
+  /** Resolved hydraulic work returned to the river as heat. */
+  riverHeatJ?: number
+  /** Air mixing heat, already deducted from gasWorkJ. */
+  airMixJ?: number
   breachJ?: number
+  bucklingWorkJ?:number // mechanical work released at a yielding support
   pyrolysisJ?: number // chemical energy moved from wood to gas
   gasBurnJ?: number // cumulative oxidation of combustible gas, included in chemicalJ
   escapedFuelJ?: number
@@ -63,9 +70,22 @@ export interface MatterStats {
   fuelCondensedKg?: number
   escapedFuelKg?: number
   extractedJ?: number // heat pumped out of the basin
+  facadeSmokeInKg?:number
+  facadeSmokeOutKg?:number
+  /** Condensed into the moving ground inventory, excluded from wall condensate. */
+  dewKg?:number
+  facadeSteamInKg?:number
+  facadeSteamOutKg?:number
+  facadeVaporInKg?:number
+  facadeVaporOutKg?:number
+  facadeFuelInJ?:number
+  facadeFuelOutJ?:number
+  facadeHeatInJ?:number
+  facadeHeatOutJ?:number
   draftJ?: number // work delivered by an aperture actuator, J
   coolingWorkJ?: number // work supplied to refrigeration (also heats its sink)
   smokeProducedKg?: number
+  /** Directly to unmodelled air. Street and field exhaust are counted at their own boundaries. */
   escapedSmokeKg?: number
   deflagrations?: number // distinct flame fronts, not cells
   ruptures: number

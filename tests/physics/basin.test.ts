@@ -19,6 +19,60 @@ const energy=(f:WorldFrame)=>first(f).cells.reduce((s,c)=>s+c.heatJ,0)+first(f).
   f.bodies.reduce((s,b)=>s+b.thermalJ!,0)+f.matter!.ambientJ+f.matter!.gasJ+f.matter!.gasWorkJ-f.matter!.impactJ
 afterEach(()=>{world?.dispose()})
 
+it('开场已浸水的冰块在第一帧就排水并建立浮力，不多算一步热量或机械功',async()=>{
+  const spec={...ref,nx:11,nz:15,dx:.18,rimM:.12,depthM:.095}
+  await start([{role:'test',shape:'Ice',position:vec3(.14,.212,.95),size:.155,massKg:2.85}],spec)
+  const f=world.frame,b=f.bodies[0]
+  const displaced=first(f).cells.reduce((v,c)=>v+(c.level-spec.depthM)*spec.dx**2,0)
+  expect(displaced).toBeGreaterThan(.004)
+  expect(b.displacedM3).toBeCloseTo(displaced,10)
+  expect(b.buoyancyN).toBeCloseTo(displaced*9810,7)
+  expect(b.velocity.y).toBe(0)
+  expect(f.matter!.contactJ).toBe(0)
+  const next=world.step()
+  expect(Math.abs(next.energy!.mechanicalErrorJ)).toBeLessThan(.002)
+  expect(Math.abs(next.energy!.thermalErrorJ)).toBeLessThan(1e-5)
+})
+
+it('跨水线的一步也要为抬水做功，落下、浮出和再入水都不能透支水柱',async()=>{
+  const spec={...ref,nx:11,nz:15,dx:.18,rimM:.12,depthM:.095}
+  await start([{role:'test',shape:'Ice',position:vec3(.14,.41,.95),size:.155,massKg:2.85}],spec)
+  let wet=false,rose=false,peak=0,deepest=0
+  for(let i=0;i<100;i++){
+    const f=world.step(),b=f.bodies[0]
+    peak=Math.max(peak,Math.abs(f.energy!.mechanicalErrorJ))
+    wet||=!!b.displacedM3
+    rose||=wet&&b.velocity.y>.1
+    deepest=Math.max(deepest,b.displacedM3??0)
+    const rise=first(f).cells.reduce((v,c)=>v+(c.level-spec.depthM)*spec.dx**2,0)
+    expect(rise).toBeCloseTo(b.displacedM3!,9)
+  }
+  expect(deepest).toBeGreaterThan(.004)
+  expect(rose).toBe(true)
+  expect(peak).toBeLessThan(.04)
+})
+
+it('浅渠中漂浮的麦捆达到静力平衡，排水不会周期性抬高自己的水线',async()=>{
+  const kg=1.2
+  await start([{role:'test',shape:'Cube',packing:'straw',size:.155,massKg:kg,position:vec3(0,.23,0)}],
+    {...ref,nx:7,nz:9,dx:.22,depthM:.089,rimM:.135,temperatureC:6})
+  const mass=()=>first(world.frame).cells.reduce((s,c)=>s+c.kg,0)
+  const initial=mass()
+  let residual=0,heave=0
+  for(let i=0;i<1200;i++){
+    const f=world.step()
+    residual=Math.max(residual,Math.abs(f.energy!.mechanicalErrorJ))
+    if(i>=900)heave=Math.max(heave,Math.abs(f.bodies[0].velocity.y))
+  }
+  const {buoyancyN,displacedM3}=world.frame.bodies[0]
+  expect(residual).toBeLessThan(.3)
+  expect(heave).toBeLessThan(.0005)
+  expect(buoyancyN).toBeCloseTo(kg*9.81,2)
+  expect(displacedM3).toBeCloseTo(kg/1000,6)
+  expect(mass()).toBeCloseTo(initial,8)
+  expect(first(world.frame).spilledKg).toBe(0)
+},15000)
+
 it('静水时四面受压，水位不自发漂移。控水术只能在可见、实际有水的位置执行',async()=>{
   const host=await start()
   const p=vec3(.02,.08,.03)

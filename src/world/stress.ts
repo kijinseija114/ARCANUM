@@ -19,6 +19,13 @@ type Sample = Pick<Body, 'role' | 'shape' | 'material' | 'size' | 'thermalMass' 
 // to recover a gradient, never a second spendable thermal reservoir.
 interface Profile { meanC: number; surfaceOffsetK: number; solid: boolean }
 const profiles = new WeakMap<Sample, Profile>()
+export function stressHistory(body:Sample){
+  const p=profiles.get(body)
+  return p&&{...p}
+}
+export function resumeStress(body:Sample,p?:Profile){
+  if(p)profiles.set(body,{...p})
+}
 const SKIN = .4
 const CORE = 1 - SKIN
 const SKIN_LOAD = .8

@@ -12,11 +12,13 @@ export function assertAlive(host: HostAPI, v: Value | undefined): asserts v is E
 // launch cannot pay only its base fee or start a prepaid steering balance.
 export function quoteMana(host: HostAPI, ins: Instruction, args: Value[]): number | undefined {
   const name = ins.name
-  const transfer=name==='transfer_heat' || name==='conduct_water' || name==='conduct_fuel'
+  const fromEntity=name==='transfer_heat'||name==='conduct_water'||name==='conduct_fuel'||name==='conduct_land'
+  const transfer=fromEntity||name==='conduct_shore'||name==='conduct_surfaces'
   if (name === 'summon' || name === 'heat' || transfer || name === 'breach' ||
-    name === 'heat_water' || name === 'heat_air' || name === 'heat_fuel' || name === 'chill_water' ||
-    name === 'chill' || name === 'chill_fuel' || name === 'push_water' || name === 'push_air') {
-    if (name === 'heat' || transfer || name === 'chill') {
+    name === 'heat_water' || name === 'heat_air' || name === 'chill_air' || name === 'heat_fuel' || name === 'chill_water' ||
+    name === 'chill' || name === 'chill_fuel' || name === 'push_water' || name === 'push_air' ||
+    name==='furrow' || name==='spray_water' || name==='gust_at' || name==='drive_flow' || name==='draft_at' || name==='heat_land' || name==='chill_land') {
+    if (name === 'heat' || fromEntity || name === 'chill') {
       assertAlive(host, args[0])
       if (name === 'transfer_heat') assertAlive(host, args[1])
     }

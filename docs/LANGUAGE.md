@@ -198,16 +198,42 @@ spell HeatJet() {
 
 内置手势由[随身术式](../src/field/touchSpells.ts)把笔迹传给虚拟机，坐标和预算在出手时固定。一般的工坊运行或随身法术没有笔迹，可以用 `cast_aim()` 取单一落点。实体之间的手势在出手时将较热者交给 `transfer_heat` 的第一个参数。自己写代码时该原语仍然只从第一端传向第二端。
 
+在室外自由漫游时，工坊杖术只要读取 `cast_aim()`，便与直接施法共用可见表面的命中检测。从源码编译或从符文图载入都一样。瞄准麦穗取该丛的内部点，瞄准梁柱则保留接触面的局部坐标。若梁柱在起手后倒下，落点会跟随它移动到出手那一刻。之后同一法术再次读取的是出手时锁定的世界坐标。可在[金穗原](LANDSCAPE.md)用「守烬」试验。
+
 | 调用 | 返回 | MP | 物理意义 |
 | --- | --- | --- | --- |
 | `stroke_size()` | `Int` | 0 | 采样数，未提供笔迹时为 0 |
 | `stroke_point(i)`、`stroke_mana(i)` | `Vec3`、`Int` | 0 | 世界坐标和分得的法力。序号从 0 开始，越界会中止，读取预算不会划走法力 |
-| `stroke_impulse()` | `Vec3` | 0 | 请求的冲量，倾倒时为角冲量。缺省为零向量 |
+| `stroke_impulse()` | `Vec3` | 0 | 请求的冲量，倾倒时为角冲量，扬水时为初速，开沟与送风时为方向。缺省为零向量 |
 | `lid_at(point)` | `Float` | 0 | 容器开盖比例，0 合盖，1 全开 |
 | `chill(entity, mana)`、`chill_fuel(point, mana)` | `Float` | `mana` | 返回实际抽热 J。材料以初始固相为能量下限，油最低 −40 °C。与 `chill_water` 一样，每 MP 供 16 J 功，最多抽 64 J。抽出的热和消耗的功一起排入周围空气 |
 | `conduct_water(body, point, mana)`、`conduct_fuel(body, point, mana)` | `Float` | `mana` | 五种固体材料与水、冰或油导热。两端可见，间距至多 8 m，每 MP 最多转移 256 J，上限 4096 MP。返回流入水或油的 J，负值表示它向实体放热 |
 | `push_water(point, impulse, mana)` | `Vec3` | `mana` | 在连续水面施加水平冲量，返回实际传给水的 N·s。可用功同时限制水流和反冲 |
 | `push_air(point, impulse, mana)` | `Vec3` | `mana` | 在可见开口施加一物理步的法向冲量，返回实际 N·s。门窗关闭时作用为零，持续送风时可先检查 `opening_at` |
+
+## 室外地表与承重
+
+[麦田、风与水](LANDSCAPE.md)使用世界坐标。下表的 `point`、`land`、`water`、方向与速度均为 `Vec3`，`body` 是 `Entity`。指定的 `mana` 为正整数，传热上限 4,096，其他操作上限 32,768。操作需要可见的落点，最远 24 m。未命中材料时，质量、承载力和载荷比读数为零。可改写[守烬](examples/WatchEmbers.arc)以不同温度触发抽热，也可以改写[分烟](examples/PartSmoke.arc)，根据烟尘浓度和局部风速决定何时送风。[越岸水](examples/AcrossBank.arc)通过 `ground_at` 取得对岸高度，按重力计算一条抛物线的初速并调用 `spray_water`。试试[托烟](examples/SmokeLift.arc)和[缓流](examples/HoldBank.arc)，前者检查呼吸高度的烟与上升速度，后者根据河床阻力和实际水流调整出力。详见[风、烟与上游来水](WATERSHED.md)。
+
+| 调用 | 返回 | MP | 物理意义 |
+| --- | --- | --- | --- |
+| `heat_land(point, mana)` | `Void` | `mana` | 供给草木或构件 16 J/MP。含水、散热、氧气和燃料决定能否持续燃烧 |
+| `chill_land(point, mana)` | `Float` | `mana` | 抽取高于 20 °C 的余热，返回实际 J，每 MP 最多抽 64 J |
+| `conduct_land(body, land, mana)`、`conduct_shore(water, land, mana)` | `Float` | `mana` | 在可见固体或槽渠冰水面与草木、构件间转移热量。两端相距至多 8 m，传热上限 256 J/MP，正值为地表材料得到的 J |
+| `conduct_surfaces(a, b, mana)` | `Float` | `mana` | 两个位置分别命中不同的草木或构件，两端相互可见、间距至多 8 m。每 MP 最多 256 J，额度上限 4,096 MP。正值为流向 b 的 J，负值为流向 a 的 J。温度相同时返回零 |
+| `gust_at(point, direction, mana)` | `Vec3` | `mana` | 沿水平投影给附近空气施加动量，返回实际冲量 N·s。障碍物、可用功和施法者反冲影响结果 |
+| `draft_at(point, direction, mana)` | `Vec3` | `mana` | 对室外空气施加三维冲量。落点须露出水面。点中临街门窗时作用于外侧空气。上托、下压或斜吹都会反冲，返回实际 N·s |
+| `drive_flow(point, direction, mana)` | `Vec3` | `mana` | 沿水平投影推动相连的地表水，返回实际冲量 N·s。只改变动量，不增加水量 |
+| `soil_change_at(point)` | `Float` | 0 | 相对初始标高的变化 m，包括开沟、冲刷、堆土和淤积 |
+| `sediment_at(point)` | `Float` | 0 | 地表水携带的泥沙浓度 kg/m³，干床为零 |
+| `washed_soot_at(point)` | `Float` | 0 | 当地一平方米内随水迁移的烟尘和退水后留下的烟灰总量 kg。悬沙与空中的烟另计 |
+| `bed_shear_at(point)` | `Float` | 0 | 最近地表水步对床面或岸脚的峰值剪应力 Pa |
+| `critical_shear_at(point)` | `Float` | 0 | 当地开始起沙的剪应力 Pa，随根系、含水和翻土变化。零表示不可冲刷，判断起沙前先排除零 |
+| `spray_water(point, velocity, mana)` | `Float` | `mana` | 从可见的室外水面取水，按请求的初速 m/s 抛出，返回实际取走的 kg |
+| `furrow(point, axis, mana)` | `Float` | `mana` | 沿轴线开沟，把土填到两边，返回搬动的 kg。水床、坡度、松土范围和能量会限制开挖 |
+| `dry_mass_at(point)`、`moisture_at(point)` | `Float` | 0 | 命中的可燃干料 kg、可接触的水 kg。贴地材料含同格孔隙水和积水 |
+| `land_temp_at(point)`、`ground_at(point)` | `Float` | 0 | 材料温度 °C，未命中则查地表水，缺省 20 °C。后者为含土方位移的标高 m |
+| `support_at(point)`、`load_ratio_at(point)` | `Float` | 0 | 剩余强度比例、竖向与侧向合计载荷占承载力的比例。超过 1 或失去力矩平衡将失稳，脱落后两者为零 |
 
 ## 内置函数速查
 
@@ -224,10 +250,10 @@ spell HeatJet() {
 | `melt_of(entity)`、`vapor_of(entity)` | `Float` | 0 | 当前水样的熔化比例与待分离汽相比例。物理步结束时蒸汽离开水样，查询蒸汽积存请用 `steam_at` |
 | `integrity_of(entity)` | `Float` | 0 | 结构完好度 0 至 1，碎块为 0 |
 | `stress_of(entity)` | `Float` | 0 | 最近物理步测得的材料峰值拉应力，单位 Pa |
-| `water_at(point)` | `Float` | 0 | 读取覆盖该三维位置的最大水团厚度 m，空中水滴同样可测 |
-| `water_temp_at(point)` | `Float` | 0 | 覆盖此点的最近水团温度 °C。无水时返回当地气温，先用 `water_at` 判断是否有水 |
+| `water_at(point)` | `Float` | 0 | 读取内腔或槽内液深 m。槽外取覆盖该三维位置的最大水团厚度，加上当地地表积水深度 |
+| `water_temp_at(point)` | `Float` | 0 | 依次读取内腔、槽内水柱、对应地表积水或覆盖此点的水团温度 °C。无水时返回当地气温 |
 | `heat_water(point, mana)` | `Void` | `mana` | 加热[槽内水柱](BASIN.md)、内腔格或上述[单个水团](WATER_HEAT.md)，水团须能控制水源，距施法原点 24 m 内且无遮挡。整数 1 至 32,768，每 MP 输入 16 J |
-| `level_at(point)` | `Float` | 0 | 按 X、Z 查槽内水位的世界标高 m，含冰的等质量排水，干列和槽外为 0 |
+| `level_at(point)` | `Float` | 0 | 按 X、Z 查槽内水位或槽外地表水位的世界标高 m，槽内含冰的等质量排水，无水返回 0 |
 | `ice_at(point)` | `Float` | 0 | 连续可承重冰面厚度 m，低于 1 mm、碎裂或淹没时返回 0 |
 | `ice_stress_at(point)` | `Float` | 0 | 最近一步冰面该格的应力 Pa |
 | `spilled_at(point)` | `Float` | 0 | 该槽累计越过边界的水量 kg，包含待汇入外部水团的部分 |
@@ -242,7 +268,7 @@ spell HeatJet() {
 | `floe_breaks_at(point)` | `Int` | 0 | 所在槽内冰片二次破裂累计次数，未命中返回 0 |
 | `energy_total()` | `Float` | 0 | 最近结算的全场热、相变、化学、储能与机械能之和 J |
 | `energy_error()` | `Float` | 0 | [全场能量](ENERGY.md)相对初始状态的库存变化减累计净输入，单位 J，有正负号 |
-| `water_velocity_at(point)` | `Vec3` | 0 | 相邻格面平均后的水平流速 m/s |
+| `water_velocity_at(point)` | `Vec3` | 0 | 槽内相邻格面平均后的水平流速或槽外地表水流速 m/s |
 | `ice_load_at(point)` | `Float` | 0 | 该格实际承受的角色和试件载荷 N，取最近一步 |
 | `gas_volume_at(point)` | `Float` | 0 | 当地有限气体单元可用体积 m³，室外返回零 |
 | `surge_at(point)` | `Float` | 0 | 水槽排水管上一步有符号瞬态压差峰值 Pa |
@@ -253,23 +279,27 @@ spell HeatJet() {
 | `vessel_pressure_at(point)` | `Float` | 0 | 命中[动态内腔](DELTA.md)的绝对气压 Pa，未命中返回 0。表压等于命中读数减 101325 Pa |
 | `vessel_ice_at(point)`、`vessel_oil_at(point)` | `Float` | 0 | 整只容器内的冰或油质量 kg。冰已包含在 `vessel_mass_at` 的水量中 |
 | `set_lid(point, opening)` | `Void` | 12 | 地阵调整 24 m 内可见动态容器的开口面积比例。0 关闭，1 全开。无开孔的壳体无法开盖 |
-| `fuel_vapor_at(point)` | `Float` | 0 | 当地琥珀油蒸气浓度 kg/m³，室外为 0 |
+| `fuel_vapor_at(point)` | `Float` | 0 | 当地琥珀油蒸气浓度 kg/m³，含室外气层 |
 | `heat_fuel(point, mana)` | `Void` | `mana` | 加热 24 m 内无遮挡的琥珀油盘或水面油格。整数 1 至 32,768，每 MP 16 J，超过求解温度上限时拒绝 |
-| `panel_load_at(point)` | `Float` | 0 | 附近围护板受力沿局部正法向的有符号合力 N |
+| `panel_load_at(point)` | `Float` | 0 | 附近围护板沿局部正法向的有符号合力，或室外承重构件承担的竖向重量 N |
 | `panel_bend_at(point)` | `Float` | 0 | 板上[分布载荷](LOADS.md)产生的跨内峰值弯矩 N·m |
 | `displaced_of(entity)` | `Float` | 0 | 上一物理步的平均排水体积 m³ |
+| `steam_rate_of(entity)` | `Float` | 0 | 上一步物体与地表水接触产生的蒸汽 kg/s。离水为零。见[拦烬](examples/EmberBoom.arc) |
+| `river_slip_of(entity)` | `Vec3` | 0 | 上一步浸水处的水速减去物体接触点速度，含转动，单位 m/s。未接触地表水时为零向量 |
 | `buoyancy_of(entity)` | `Float` | 0 | 上一物理步的[静浮力](BUOY.md) N，撞水和阻力另计 |
-| `smoke_at(point)` | `Float` | 0 | 烟尘质量浓度 kg/m³ |
-| `gas_fuel_at(point)` | `Float` | 0 | [未燃气体化学能](SMOKE.md)密度 J/m³。室外不储存烟尘和燃气 |
-| `heat_air(point, mana)` | `Void` | `mana` | 加热 24 m 内无遮挡的有限空气单元。整数 1 至 32,768，每 MP 输入 16 J。预计超过 3,000 K 时拒绝 |
-| `pressure_at(point)` | `Float` | 0 | 当地绝压 Pa，水柱内含静压。减去 101325.0 得表压 |
+| `smoke_at(point)` | `Float` | 0 | 烟尘质量浓度 kg/m³，室外按距地高度选取七层中的一层 |
+| `gas_fuel_at(point)` | `Float` | 0 | [未燃气体化学能](SMOKE.md)密度 J/m³，气室与室外网格均可读。烟尘与未燃气体分开计算 |
+| `heat_air(point, mana)` | `Void` | `mana` | 加热 24 m 内无遮挡的空气单元，每 MP 输入 16 J。室内与容器上限 3,000 K，室外上限 640 °C |
+| `chill_air(point, mana)` | `Float` | `mana` | 从 24 m 内可见的室外空气抽热，返回抽出的 J。下限 1 °C，近地水蒸气过饱和时可凝水 |
+| `pressure_at(point)` | `Float` | 0 | 当地绝压 Pa，室外含近似风压，水柱内另含静压。减去 101325.0 得表压 |
 | `boiling_at(point)` | `Float` | 0 | 当地气压下水的沸点 °C，室外为 100。泄压后热水可能闪蒸 |
 | `oxygen_at(point)` | `Float` | 0 | 氧气体积分数，室外参考值 0.2095 |
-| `steam_at(point)` | `Float` | 0 | 采样点所在的空气单元或压力舱内蒸汽质量 kg，室外为 0 |
+| `steam_at(point)` | `Float` | 0 | 采样点所在的室内、室外空气单元或压力舱内的水蒸气质量 kg，和可见水雾分开记录 |
 | `air_velocity_at(point)` | `Vec3` | 0 | 局部流速 m/s，含破口、门窗射流及室外风 |
 | `air_temp_at(point)` | `Float` | 0 | 局部气温 °C，室外参考值 20 |
 | `sealed_at(point)` | `Bool` | 0 | 当地空气与室外隔绝。显式舱按阀门判断，建筑按全部相连空间判断 |
 | `opening_at(point)` | `Bool` | 0 | 最近的构件已打开或破裂，距表面超过约 0.22 m 时为假 |
+| `smoke_flux_at(point)` | `Float` | 0 | 上一步穿过外门窗的烟尘净流量 kg/s。进屋为正，向街上排出为负。关闭或未找到外开口时为零。见[避烟](examples/SmokeLatch.arc) |
 | `set_open(point, open)` | `Void` | 16 | 用 Bool 指定门窗状态，要求 24 m 内可见。受阻无法关闭，已破裂无法复原 |
 | `breach(point, mana)` | `Void` | 指定额度 | 向 24 m 内可见的实体构件做功。Int 为 1 至 32768，每 MP 16 J，可累积损伤 |
 | `valve_at(point)` | `Float` | 0 | 读取开度 0 至 1，舱外及破裂后为 1 |

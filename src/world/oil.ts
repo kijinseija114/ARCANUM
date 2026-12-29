@@ -84,8 +84,10 @@ class Patch extends SurfaceLayer {
       c.heatJ += q
       stats.contactJ += Math.abs(q)
     }
-    const air = this.kg ? gas.at(vec3(c.x, top(c) + this.depth + .0001, c.z)) : undefined
+    const point=this.kg?vec3(c.x,top(c)+this.depth+.0001,c.z):undefined
+    const air=point&&gas.at(point)
     const area=this.area
+    if(!air&&point&&gas.outdoors)this.spark ||= gas.outdoors.wick(point)
     this.react(air, stats, density * this.footprint * .06, c.kg || contacts ? q => {
       // Share a single finite flame flux. Overlapping rigid bodies must
       // never each receive the entire heat released at this patch.
@@ -102,7 +104,12 @@ class Patch extends SurfaceLayer {
       if(!c.kg)return deposited
       c.heatJ+=q-deposited
       return q
-    } : undefined)
+    } : undefined,point&&!air&&gas.outdoors?(kg,lit)=>gas.filmOxygen(point,kg,lit):undefined,
+      point&&!air&&gas.outdoors?{point,out:gas.outdoors}:undefined)
+    if(!air&&this.powerW&&gas.outdoors){
+      const at=vec3(c.x,top(c)+this.depth,c.z),q=this.powerW*DT
+      stats.ambientJ-=gas.outdoors.firebrand(at,.25*q,q,stats,true)
+    }
   }
 }
 

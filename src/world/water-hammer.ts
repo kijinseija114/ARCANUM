@@ -30,12 +30,13 @@ export const seatHalf = (p:PipeSpec) => Math.sqrt(Math.PI)*p.diameterM/4
 const RHO = 1000, G = 9.81, CD = .68
 const friction = .025, damping = .30
 
-// Characteristic integration of an elastic line between a supply at a known
-// pressure (station 0) and a check valve at the wall (station n). The pipe
-// is pre-filled. Storage effects on discharged mass are neglected.
+// Finite-volume characteristics between a supply of known pressure
+// and a check valve at the wall. Transient storage of mass is neglected.
 export class WaterHammer {
   opening: number
   speed = 0
+  /** Mass-weighted outlet velocity. speed is the volume flux per area. */
+  jetSpeed = 0
   surgePa = 0
   private readonly a: number
   private readonly area: number
@@ -45,7 +46,8 @@ export class WaterHammer {
   private minus: Float64Array
   private nextP: Float64Array
   private nextM: Float64Array
-  private charged = false
+  private supplyPa = 0
+  private seatPa = 0
 
   constructor(readonly spec:PipeSpec, readonly basin:BasinSpec) {
     this.opening = spec.opening
@@ -54,90 +56,116 @@ export class WaterHammer {
     const travel = this.a*DT/spec.lengthM
     this.n = Math.max(2,Math.min(16,Math.floor(96/travel)))
     this.substeps = Math.ceil(travel*this.n)
-    this.plus = new Float64Array(this.n+1)
-    this.minus = new Float64Array(this.n+1)
-    this.nextP = new Float64Array(this.n+1)
-    this.nextM = new Float64Array(this.n+1)
+    this.plus = new Float64Array(this.n)
+    this.minus = new Float64Array(this.n)
+    this.nextP = new Float64Array(this.n)
+    this.nextM = new Float64Array(this.n)
   }
 
   dissipatedJ=0
   valveLossJ=0
   diffusionJ=0
 
-  // E = ∫ ρ A [u² + (p/ρa)²] dx / 2, using the same two travelling
-  // characteristics and half-length end stations as the line solver.
+  // Equal-length cells store u ± (p-p_supply)/(ρ a). The line is
+  // pre-filled and passes equal mass at both ends. Its static reference
+  // follows the reservoirs, while a pressure disturbance travels at a.
   get energyJ() {
     let total=0
-    for(let i=0;i<=this.n;i++) total+=(i===0||i===this.n ? .5 : 1)*(this.plus[i]**2+this.minus[i]**2)
+    for(let i=0;i<this.n;i++)total+=this.plus[i]**2+this.minus[i]**2
     return total*RHO*this.area*this.spec.lengthM/(4*this.n)
   }
 
-  /** Gauge pressure at a station along the hydraulic line, Pa. */
+  /** Gauge pressure along the hydraulic line, Pa. */
   linePa(distanceM:number) {
-    const i = Math.min(this.n,Math.max(0,Math.round(this.n*distanceM/this.spec.lengthM)))
-    return RHO*this.a*.5*(this.plus[i]-this.minus[i])
+    if(distanceM<=0)return this.supplyPa
+    if(distanceM>=this.spec.lengthM)return this.seatPa
+    const i=Math.min(this.n-1,Math.floor(this.n*distanceM/this.spec.lengthM))
+    return this.supplyPa+RHO*this.a*.5*(this.plus[i]-this.minus[i])
   }
 
-  advance(headM:number,maxKg:number) {
-    const a = this.a, n = this.n, L = this.spec.lengthM
-    if (maxKg <= 0 || headM <= 0) {
+  advance(headM:number,maxKg:number,fallPerKg=0,risePerKg=0,gapM=0) {
+    const a=this.a,n=this.n,L=this.spec.lengthM
+    if(maxKg<=0||headM<=0){
       this.dissipatedJ+=this.energyJ
-      this.speed = this.surgePa = 0
+      this.speed=this.jetSpeed=this.surgePa=this.supplyPa=this.seatPa=0
       this.plus.fill(0)
       this.minus.fill(0)
-      this.charged = false
       return 0
     }
-    const supply = G*headM/a
-    if (!this.charged) {
-      this.plus.fill(supply)
-      this.minus.fill(-supply)
-      this.charged = true
-    }
-    const dt = DT/this.substeps, c = a*dt*n/L
-    const k = friction/(2*this.spec.diameterM)
-    const valve = CD*Math.max(0,Math.min(1,this.opening))
-    let mass = 0, peak = 0
-    for (let s=0;s<this.substeps;s++) {
-      const p = this.plus, m = this.minus, P = this.nextP, M = this.nextM
-      // The invariants u ± p/(ρ a) travel in opposite directions. Apply
-      // distributed velocity losses to both, without damping a static head.
-      for (let i=0;i<=n;i++) {
-        const u = (p[i]+m[i])*.5
-        const loss = u-u/(1+dt*(damping+k*Math.abs(u)))
-        this.dissipatedJ+=(i===0||i===n ? .5 : 1)*RHO*this.area*L/(2*n)*loss*(2*u-loss)
+    const dt=DT/this.substeps, c=Math.min(1,a*dt*n/L)
+    const massUnit=RHO*this.area*dt, cellKg=RHO*this.area*L/n
+    const k=friction/(2*this.spec.diameterM)
+    const valve=CD*Math.max(0,Math.min(1,this.opening))
+    let mass=0, peak=0, jetJ=0, momentum=0
+    for(let s=0;s<this.substeps;s++){
+      const p=this.plus,m=this.minus,P=this.nextP,M=this.nextM
+      for(let i=0;i<n;i++){
+        const u=(p[i]+m[i])*.5
+        const loss=u-u/(1+dt*(damping+k*Math.abs(u)))
+        this.dissipatedJ+=.5*cellKg*loss*(2*u-loss)
         p[i]-=loss
         m[i]-=loss
       }
-      // Linear upwinding of a travelling characteristic loses a known
-      // quadratic variance c(1-c)(a-b)² per interval. This is numerical
-      // dissipation, separate from actual friction and valve turbulence.
-      let variance=0
-      for(let i=1;i<=n;i++) variance+=(p[i]-p[i-1])**2+(m[i]-m[i-1])**2
-      this.diffusionJ+=RHO*this.area*L/(4*n)*c*(1-c)*variance
-      for (let i=1;i<=n;i++) P[i] = p[i]+c*(p[i-1]-p[i])
-      for (let i=0;i<n;i++) M[i] = m[i]+c*(m[i+1]-m[i])
-      // Constant-head upstream end reflects pressure waves with opposite sign.
-      P[0] = M[0]+2*supply
-      // Outgoing velocity solves u = Cd opening sqrt(2 p/rho). The same
-      // mass limit constrains both the actual discharge and the reflection.
-      const v = valve>0 && P[n]>0 ? 2*P[n]/(1+Math.sqrt(1+2*P[n]/(a*valve*valve))) : 0
-      const kg = Math.max(0,Math.min(maxKg-mass,v*RHO*this.area*dt))
-      mass += kg
-      const u = kg/(RHO*this.area*dt)
-      M[n] = 2*u-P[n]
-      // A submerged outlet mixes into a still column. At a free outlet
-      // the exported parcel continues to carry its directed kinetic energy.
+
+      // Solve u = Cd opening sqrt(2 p/rho) at the check valve. The mean
+      // head includes both moving surfaces. Only the submerged part of
+      // a rising tail provides back pressure.
+      const start=mass*risePerKg-gapM
+      const back=(kg:number)=>{
+        const end=start+kg*risePerKg
+        return end<=0?0:start>=0?.5*(start+end):.5*end*end/(end-start)
+      }
+      const head=(kg:number)=>headM-(mass+.5*kg)*fallPerKg-back(kg)
+      const drive=p[n-1]+G*head(0)/a
+      let kg=0
+      if(valve>0&&drive>0){
+        const slope=1+.5*G*massUnit*(fallPerKg+(start>=0?risePerKg:0))/a
+        const v=2*drive/(slope+Math.sqrt(slope*slope+2*drive/(a*valve*valve)))
+        kg=Math.max(0,Math.min(maxKg-mass,v*massUnit))
+        if(start<0&&start+kg*risePerKg>0){
+          // Crossing the outlet lip is the only nonlinear case.
+          let lo=-start/risePerKg,hi=kg
+          for(let i=0;i<36;i++){
+            const q=.5*(lo+hi),u=q/massUnit
+            if(a*(p[n-1]-u)+G*head(q)>.5*(u/valve)**2)lo=q
+            else hi=q
+          }
+          kg=lo
+        }
+      }
+      const u=kg/massUnit
+      this.supplyPa=RHO*G*head(kg)
+      this.seatPa=this.supplyPa+RHO*a*(p[n-1]-u)
       const exitJ=this.spec.target===undefined ? .5*u*u : 0
-      this.valveLossJ+=kg*Math.max(0,a*(P[n]-u)-exitJ)
+      const drop=start<0 ? back(kg)-(start+.5*kg*risePerKg) : 0
+      this.valveLossJ+=kg*(Math.max(0,this.seatPa/RHO-exitJ)+G*drop)
+      jetJ+=kg*exitJ
+      momentum+=kg*u
+      mass+=kg
+      // Constant pressure at the inlet, prescribed discharge at the
+      // outlet. Include boundary jumps in the upwind variance loss.
+      let variance=0
+      for(let i=0;i<n;i++){
+        const dp=(i?p[i-1]:m[0])-p[i]
+        const dm=(i+1<n?m[i+1]:2*u-p[i])-m[i]
+        P[i]=p[i]+c*dp
+        M[i]=m[i]+c*dm
+        variance+=dp*dp+dm*dm
+      }
+      this.diffusionJ+=.25*cellKg*c*(1-c)*variance
       this.plus=P; this.minus=M; this.nextP=p; this.nextM=m
-      // Subtract the quasi-steady valve head to isolate the transient.
-      const base = Math.max(0,G*headM-L*(damping+k*u)*u)
-      const surge = Math.max(-99000,RHO*(a*(P[n]-u)-base))
-      if (Math.abs(surge)>Math.abs(peak)) peak=surge
+      const base=Math.max(0,this.supplyPa-RHO*L*(damping+k*u)*u)
+      const surge=Math.max(-99000,this.seatPa-base)
+      if(Math.abs(surge)>Math.abs(peak))peak=surge
     }
-    this.speed = mass/(DT*RHO*this.area)
-    this.surgePa = Math.abs(peak)<1e-6 ? 0 : peak
+    this.speed=mass/(DT*RHO*this.area)
+    this.jetSpeed=mass?momentum/mass:0
+    if(jetJ){
+      // The parcel carries the mass-weighted velocity; the spread
+      // of substep velocities is lost on mixing.
+      this.valveLossJ+=Math.max(0,jetJ-.5*mass*this.jetSpeed**2)
+    }
+    this.surgePa=Math.abs(peak)<1e-6?0:peak
     return mass
   }
 

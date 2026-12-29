@@ -47,6 +47,19 @@ export function exhaust(cell: Chamber, heat: number, stats: MatterStats) {
 }
 
 // Gas oxidation has its own finite rate and consumes real local oxygen.
+// The indoor solver and an outdoor voxel use the same game mixture.
+// Soot alone carries no chemical reserve. No pilot, no new flame.
+export function gasReaction(gasJ:number,oilKg:number,mass:number,steam:number,o2:number,
+  active:boolean,pilot:boolean,dt:number){
+  if(!(gasJ>0&&mass>0&&(active||pilot))||o2<=(active?.142:.154))return 0
+  const woodGas=Math.max(0,gasJ-oilKg*AMBER.fuel)
+  const mixture=oilKg?(oilKg+woodGas/WOOD)/mass:gasJ/(WOOD*mass)
+  if(mixture<(active?.0007:.0045)||mixture>.14)return 0
+  const dilution=clamp(1-5*steam/mass)
+  const oxygen=clamp((o2-.14)/.035)
+  return gasJ*(1-Math.exp(-24*dt*dilution*oxygen))
+}
+
 // Neighbour contact is read from the previous front, so iterating the mesh
 // in reverse cannot burn the whole building in one tick.
 export function oxidise(cell: Chamber, contact: boolean, stats: MatterStats, effects: WorldEffect[]) {
@@ -54,17 +67,8 @@ export function oxidise(cell: Chamber, contact: boolean, stats: MatterStats, eff
   cell.gasBurnJ = 0
   cell.oilBurnedKg = 0
   if (cell.gasFuelJ < 1e-6) return
-  const woodGas = Math.max(0, cell.gasFuelJ - cell.fuelVaporKg * AMBER.fuel)
-  const mixture = cell.fuelVaporKg
-    ? (cell.fuelVaporKg + woodGas / WOOD) / (cell.dry + cell.steam)
-    : cell.gasFuelJ / (WOOD * (cell.dry + cell.steam))
-  const ignition = active || contact || cell.hot || cell.temperature > 820
-  if (!ignition || mixture < (active ? .0007 : .0045) || mixture > .14) return
-  if (cell.oxygen <= (active ? .142 : .154)) return
-  const dilution = clamp(1 - 5 * cell.steam / (cell.dry + cell.steam))
-  const oxygen = clamp((cell.oxygen - .14) / .035)
-  const rate = 1 - Math.exp(-24 * DT * dilution * oxygen)
-  const released = Math.min(cell.gasBurnBudget, cell.gasFuelJ * rate)
+  const released = Math.min(cell.gasBurnBudget,gasReaction(cell.gasFuelJ,cell.fuelVaporKg,
+    cell.dry+cell.steam,cell.steam,cell.oxygen,active,contact||cell.hot||cell.temperature>820,DT))
   if (released < 1e-6) return
   const used = released / PER_OXYGEN_KG
   // Oxidise the same fraction of every constituent. Keep this mass in dry

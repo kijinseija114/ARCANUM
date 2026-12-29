@@ -26,7 +26,7 @@ export function signature(s: BuiltinSignature) {
 }
 export function builtinCost(s: BuiltinSignature) {
   const mana = s.name === 'charge' ? '按注能量扣除 MP'
-    : ['heat','transfer_heat','conduct_water','conduct_fuel','breach','heat_water','heat_air','heat_fuel','chill_water','chill','chill_fuel','push_water','push_air'].includes(s.name) ? '按指定的法力额度扣除 MP'
+    : ['heat','transfer_heat','conduct_water','conduct_fuel','conduct_land','conduct_shore','conduct_surfaces','breach','heat_water','heat_air','chill_air','heat_fuel','chill_water','chill','chill_fuel','push_water','push_air','heat_land','chill_land','gust_at','draft_at','drive_flow','spray_water','furrow'].includes(s.name) ? '按指定的法力额度扣除 MP'
     : s.name === 'summon' ? '基础 32 MP，另计材料与势能'
     : s.name === 'set_velocity' || s.name === 'apply_impulse' || s.name === 'apply_force' ? '基础 ' + s.mana + ' MP'
     : s.mana + ' MP'
