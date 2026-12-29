@@ -1,7 +1,9 @@
+import {outdoorRadius} from '../atlas/routes'
 import { type Masonry, type Point, tint } from '../village/geometry'
 import type { Obstacle } from '../village/map'
 import { dice, tau } from '../village/paint'
 import type { RegionModel } from './types'
+import { living,member } from './living'
 
 const sides = [-1, 1]
 const oak = 0x9d5640, bark = 0x4d2e37, iron = 0x242334, copper = 0xd57d42, gold = 0xffb45b
@@ -176,6 +178,16 @@ function spoil(m: Masonry) {
   }
 }
 
+// The rock lining stays in place. Each timber bent is free to fail
+// independently, including the ones tucked inside the tunnel.
+const bents=Array.from({length:4},(_,i)=>{
+  const x=entrance.x,z=entrance.z-i*2.27,key='bent'+i
+  return [
+    ...sides.map(s=>member(key+'-'+s,'post',{x:x+2.56*s,z,halfX:.214,halfZ:.24,height:3.42})),
+    member(key+'-arch','roof',{x,z,halfX:2.62,halfZ:.21,height:1.73},3.42),
+  ]
+}).flat()
+
 function adit(m: Masonry) {
   m.frame(entrance.x, 0, entrance.z)
   const rise = 2.49, radius = 2.56, segments = 12, depth = 7.16
@@ -191,9 +203,11 @@ function adit(m: Masonry) {
     const z = -k * 2.27, shade = .97 * Math.pow(.53, k)
     for (const s of sides) {
       const x = s * radius
+      m.bind('bent'+k+'-'+s)
       m.box(x, rise * .51, z, .43, rise * 1.02, .49, tint(oak, shade))
       for (const y of [.29, 2.14]) m.box(x, y, z, .49, .24, .53, tint(iron, shade))
       m.beam([x, 1.57, z], [x * .69, 3.75, z], .13, .145, tint(oak, shade), 5)
+      m.bind()
       if (k !== 0) continue
       m.quad([x, 0, 0], [x, 0, -depth], [x, rise, -depth], [x, rise, 0], 0x171629, undefined, 0x333047)
       m.box(x * 1.24, rise * .5, -.31, .99, rise, .72, 0x615062)
@@ -205,7 +219,9 @@ function adit(m: Masonry) {
       lamp(m, x * 1.23, 1.93, .91, 1.24)
     }
     for (let i = 0; i < segments; i++) {
+      m.bind('bent'+k+'-arch')
       m.beam(arch(i, radius - .11, z), arch(i + 1, radius - .11, z), .223, .223, tint(oak, shade), 6)
+      m.bind()
       if (k !== 0) continue
       m.quad(arch(i, radius, 0), arch(i + 1, radius, 0), arch(i + 1, radius, -depth), arch(i, radius, -depth),
         i % 2 ? 0x483c49 : 0x423447, undefined, 0x121021)
@@ -304,10 +320,12 @@ function railway(m: Masonry) {
     }
   }
   cartStops.forEach((z, i) => {
+    m.bind('cart'+i)
     const p = rail(z)
     m.frame(p.x, 0, p.z, p.yaw)
     wagon(m, i + 54)
   })
+  m.bind('buffer')
   const stop = rail(17.14)
   m.frame(stop.x, 0, stop.z)
   m.box(0, .78, 0, 2.34, .35, .29, oak)
@@ -443,6 +461,7 @@ function foundry(m: Masonry) {
 function supplies(m: Masonry) {
   crates.forEach(([x, z, yaw], i) => {
     for (const s of sides) {
+      m.bind('supply'+i+'-'+s)
       m.frame(x, 0, z, yaw)
       const [u, , v] = m.point(s * .64, 0, 0)
       m.box(s * .64, .56, 0, 1.14, 1.12, 1.14, 0x8b4834)
@@ -454,7 +473,9 @@ function supplies(m: Masonry) {
       }
     }
     m.frame(x, 0, z, yaw)
+    m.bind('supply'+i+'-1')
     if (i % 3 !== 0) geode(m, .57, 1.08, 0, .54, .76, 714 + i)
+    m.bind('supply'+i+'--1')
     if (i % 3 === 2) {
       m.beam([-.61, 1.12, 0], [-.61, 1.18, 0], .412, .42, iron, 9)
       m.beam([-.61, 1.18, 0], [-.61, 1.78, 0], .39, .38, oak, 9, copper)
@@ -466,7 +487,16 @@ function supplies(m: Masonry) {
   })
 }
 
+const buffer={...rail(17.36),halfX:1.17,halfZ:.42,height:.98}
+const carts=cartStops.map(z=>({...rail(z),halfX:.95,halfZ:1.23,height:2.62}))
 export const mine: RegionModel = {
+  outdoors:{radius:outdoorRadius('mine'),members:[
+    ...bents,member('buffer','rail',buffer),
+    ...carts.map((p,i)=>member('cart'+i,'rail',p)),
+    ...crates.flatMap(([x,z,yaw],i)=>sides.map(s=>member('supply'+i+'-'+s,'rail',{
+      x:x+.64*s*Math.cos(yaw),z:z-.64*s*Math.sin(yaw),yaw,halfX:.59,halfZ:.599,height:1.12,
+    }))),
+  ]},
   overhangs: [{ x: entrance.x, z: entrance.z - 3.5, halfX: 3, halfZ: 3.8, base: 4.04, height: 7 }],
   moving: [{
     pivot: {
@@ -480,22 +510,23 @@ export const mine: RegionModel = {
   }],
   obstacles: [
     crane, kiln,
-    ...sides.map(s => ({ x: entrance.x + 3.01 * s, z: entrance.z - 2.1, halfX: .75, halfZ: 2.48, height: 5.69 })),
+    ...sides.map(s => ({ x: entrance.x + 3.32 * s, z: entrance.z - 2.1, halfX: .53, halfZ: 2.48, height: 5.69 })),
     ...cliffs.map(([x, z, w, d, height]) => ({ x, z, halfX: w * .88, halfZ: d * .88, height })),
     ...veins.map(([x, z, r, height]) => ({ x, z, halfX: r * .83, halfZ: r * .83, height })),
-    ...cartStops.map(z => ({ ...rail(z), halfX: .95, halfZ: 1.23, height: 2.62 })),
-    { ...rail(17.36), halfX: 1.17, halfZ: .42, height: .98 },
-    ...crates.map(([x, z, yaw]) => ({ x, z, yaw, halfX: 1.22, halfZ: .62, height: 1.84 })),
+    ...carts.map(living),living(buffer),
+    ...crates.map(([x, z, yaw]) => living({ x, z, yaw, halfX: 1.22, halfZ: .62, height: 1.84 })),
   ] satisfies Obstacle[],
   build(m) {
     ravine(m)
     spoil(m)
     adit(m)
     railway(m)
+    m.bind()
     derrick(m)
     ropeway(m)
     foundry(m)
     supplies(m)
+    m.bind()
     m.frame()
   },
 }

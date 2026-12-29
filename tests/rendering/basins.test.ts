@@ -22,6 +22,84 @@ const mesh = (s: Scene, name: string) => s.getObjectByName(name) as Mesh
 const batch = (s: Scene, name: string) => s.getObjectByName(name) as InstancedMesh
 
 describe('水槽液面与相变网格', () => {
+  it('未煮沸的水也能辨认吸热与降温，覆油、暂离和重新进入不冒出假热纹',()=>{
+    const scene=new Scene(),flow=createFlow(scene)
+    function draw(tick:number,temperatureC:number,oil=false,commons=true){
+      const basin=vessel()
+      Object.assign(basin.cells[0],{temperatureC,oilM:oil?.001:7e-12,oilTemperatureC:20,oilKg:oil?.009:2e-10})
+      flow.tick({...frame,tick,basins:[basin]})
+      flow.upload(commons)
+      const signs=mesh(scene,'Ice faults and surface wakes')
+      const ink=signs.geometry.getAttribute('ink')
+      const types=new Set<number>()
+      if(signs.visible)for(let i=0;i<signs.geometry.drawRange.count/6;i++)if(ink.getW(i*4)>=6)types.add(ink.getW(i*4))
+      return [...types]
+    }
+    expect(draw(1,10)).toEqual([])
+    expect(draw(2,10.2)).toEqual([])
+    expect(draw(3,44)).toEqual([6])
+    expect(draw(4,44,false,false)).toEqual([])
+    expect(draw(5,4)).toEqual([7])
+    expect(draw(121,4)).toEqual([])
+    expect(draw(122,45,true)).toEqual([])
+    expect(draw(123,20)).toEqual([])
+    expect(draw(124,28)).toEqual([6])
+    expect(draw(1,12)).toEqual([])
+    flow.dispose()
+  })
+
+  it('新冰描边只随凝结浮现，相邻格无内边，融化与离场时消失',()=>{
+    const scene=new Scene(),flow=createFlow(scene)
+    function draw(tick:number,a:number,b:number,commons=true) {
+      const basin=vessel()
+      basin.cells[0].iceM=a
+      basin.cells[0].oilM=7e-12
+      basin.cells[0].oilKg=2e-10
+      basin.cells[1].iceM=b
+      flow.tick({...frame,tick,basins:[basin]})
+      flow.upload(commons)
+      const signs=mesh(scene,'Ice faults and surface wakes')
+      const ink=signs.geometry.getAttribute('ink')
+      let n=0
+      if(signs.visible)for(let i=0;i<signs.geometry.drawRange.count/6;i++)if(ink.getW(i*4)===5)n++
+      return n
+    }
+    expect(draw(1,.012,0)).toBe(0)
+    expect(draw(2,.012,.01)).toBe(8)
+    expect(draw(3,.018,.01)).toBe(12)
+    expect(draw(4,.018,.01,false)).toBe(0)
+    expect(draw(5,.018,0)).toBe(8)
+    expect(draw(6,0,0)).toBe(0)
+    expect(draw(7,0,.01)).toBe(8)
+    expect(draw(220,0,.01)).toBe(0)
+    flow.dispose()
+  })
+
+  it('星栖村霜枝只在连续冰面生长，碎片、涨水、融冰和离村都不冒出新霜',()=>{
+    const scene=new Scene(),flow=createFlow(scene)
+    function draw(tick:number,iceM:number,broken=false,commons=true) {
+      const b=vessel()
+      Object.assign(b.cells[1],{iceM,broken,displacedM3:tick*.00021})
+      flow.tick({...frame,tick,basins:[b]})
+      flow.upload(commons)
+      const signs=mesh(scene,'Ice faults and surface wakes')
+      if(!signs.visible)return 0
+      const ink=signs.geometry.getAttribute('ink')
+      let branches=0
+      for(let i=0;i<signs.geometry.drawRange.count/6;i++)if(ink.getW(i*4)===3)branches++
+      return branches
+    }
+    expect(draw(1,0)).toBe(0)
+    expect(draw(2,.012)).toBe(6)
+    expect(draw(28,.012)).toBe(18)
+    expect(draw(29,.012,true)).toBe(0)
+    expect(draw(30,0)).toBe(0)
+    expect(draw(35,.01,false,false)).toBe(0)
+    expect(draw(36,0)).toBe(0)
+    expect(draw(41,.01)).toBe(6)
+    flow.dispose()
+  })
+
   it('整冰凹角向水面舒展、凸角向内收，三个相邻扇面共享同一个角，柱心不动',()=>{
     const s=new Scene(), flow=createFlow(s), b=vessel()
     const draw=()=>{
@@ -55,6 +133,10 @@ describe('水槽液面与相变网格', () => {
     flow.tick({ ...frame, basins:[b] })
     flow.upload()
     const g = mesh(scene, 'Basin water').geometry
+    // flooded is optional; a missing flag must not turn shared ice and
+    // water vertices into NaN at the lip of the sheet.
+    const motion=g.getAttribute('dynamics')
+    for(let i=0;i<b.cells.length*9;i++)expect(motion.getW(i)).toBe(0)
     const vertices = g.getAttribute('position')
     expect(g.drawRange.count).toBe(4*12+8*6)
     expect(vertices.getY(0)).toBeCloseTo(.58)

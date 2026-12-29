@@ -46,6 +46,40 @@ export function freightCrate() {
   return geometry
 }
 
+// A square skiff of lashed timbers with a round, striped mooring drum.
+// As with the stacks below it is drawn in diameters in the body's frame.
+export function millFloat(material:T.Material) {
+  const m=new Masonry()
+  const dark=0x193d50,wood=0x955037,enamel=0x24b9b0,ivory=0xffefc4
+  for(let j=-2;j<=2;j++){
+    m.box(j*.197,-.377,0,.188,.235,.99,j%2?wood:0xc17a47)
+  }
+  for(const side of [-1,1]){
+    m.box(0,-.29,side*.37,1,.13,.093,dark)
+    m.box(0,-.265,side*.445,1,.074,.058,ivory)
+    // The skiff can roll over. Keep the binding visible from underneath.
+    m.box(side*.299,-.484,0,.129,.04,.995,enamel)
+    m.box(side*.299,-.488,0,.136,.04,.36,ivory)
+  }
+  const tier=(a:number,b:number,r:number,end:number,c:number)=>
+    m.beam([0,a,0],[0,b,0],r,end,c,12)
+  tier(-.24,-.138,.46,.49,dark)
+  tier(-.138,.108,.49,.462,enamel)
+  tier(.108,.184,.462,.438,ivory)
+  tier(.184,.218,.44,.432,dark)
+  tier(.218,.42,.102,.102,wood)
+  tier(.42,.49,.177,.177,0xffc573)
+  for(let i=0;i<8;i++){
+    const a=i*tau/8,b=(i+1)*tau/8
+    m.beam([.36*Math.cos(a),.265,.36*Math.sin(a)],[.36*Math.cos(b),.265,.36*Math.sin(b)],
+      .099,.099,i%2?ivory:enamel,8)
+    m.beam([0,.23,0],[.347*Math.cos(a),.23,.347*Math.sin(a)],.026,.025,0xe6b761,5)
+  }
+  const g=m.mesh(material).geometry
+  g.computeVertexNormals()
+  return g
+}
+
 // Tied firewood and market stock use the same wood material as a crate.
 // The bindings, bark and end grain turn, char and fracture with the body.
 export function woodLoad(kind:'logs'|'slats'|'straw',material:T.Material) {

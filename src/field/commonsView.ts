@@ -1,9 +1,9 @@
 import * as T from 'three'
-import {andiron,commonsHeight,commonsSites} from './commons'
+import {andiron,commonsHeight,commonsSites,westPipe} from './commons'
 
 // The live water, glass, apertures and moving bodies come from createFlow
 // and the regular field props. Only the fixed instrument hardware lives here.
-export function createCommonsView(scene:T.Scene) {
+export function createCommonsView(scene:T.Scene,structure?:(mat:T.Material)=>void) {
   const root=new T.Group()
   root.name='星灯广场 · 冰渠与铜管'
   const {drop,ice,jar,left,right}=commonsSites
@@ -63,8 +63,7 @@ export function createCommonsView(scene:T.Scene) {
 
   // Warm-water feed, rear return elbow and handwheel. The real pipe seat
   // is on the +X wall of the upper tank and feeds the first channel column.
-  const line:P[]=[[-5.185,.475,2.05],[-5.02,.475,2.05],[-5.02,.475,1.24],
-    [-4.86,.41,1.12],[-3.25,.055,1.12],[-2.95,.055,1.23],[-2.95,.055,1.5]]
+  const line=westPipe
   for(let i=1;i<line.length;i++){
     const a=line[i-1],b=line[i]
     bar(a,b,.025,bronze,true)
@@ -90,25 +89,13 @@ export function createCommonsView(scene:T.Scene) {
   bar([drop.x-.085,.645,drop.z],[drop.x+.085,.645,drop.z],.015,brass)
   for(const x of [jar.x-.10,jar.x+.10])
     bar([x,commonsHeight(x,jar.z),jar.z],[x,.315,jar.z],.015,brass)
-  // Inlaid morning star in the paving under the two glass necks. The
-  // vessel can tip away, so all of this stonework stays below the sole.
+  // A drain under the hot water vessel, flush with the paving. The old
+  // gilded dais looked like a socket for something from the canal.
   const mid=(left.x+right.x)/2,z0=left.z
-  bar([mid,-.024,z0],[mid,.008,z0],.69,0x363449,true)
-  bar([mid,-.011,z0],[mid,.009,z0],.609,0x27545b,true)
-  ring(mid,.012,z0,.641,bronze)
-  ring(mid,.012,z0,.562,brass)
-  const at=(a:number,r:number):P=>[mid+r*Math.cos(a),.011,z0+r*Math.sin(a)]
-  for(let i=0;i<8;i++) {
-    const a=i*Math.PI/4
-    const tip=at(a,.529)
-    for(const s of [-1,1]) bar(at(a+s*.34,.211),tip,.013,brass)
-    bar(at(a+.394,.37),at(a+.394,.419),.019,jade)
-    const c=at(a,.652)
-    bar(c,[c[0],.037,c[2]],.028,brass,true)
-  }
-  for(const port of [left,right]){
-    ring(port.x,.014,port.z,.177,slate)
-    ring(port.x,.019,port.z,.151,port===left?brass:jade)
+  stamp(box,new T.Vector3(mid,.003,z0),rotation.identity(),new T.Vector3(.98,.01,.42),iron)
+  for(let i=-6;i<=6;i++){
+    const x=mid+i*.073
+    stamp(box,new T.Vector3(x,.01,z0),rotation.identity(),new T.Vector3(.046,.012,.39),slate)
   }
 
   // The bathers keep their hot stones on an ash-black bed. Its cool,
@@ -144,6 +131,7 @@ export function createCommonsView(scene:T.Scene) {
   geometry.setAttribute('normal',new T.Float32BufferAttribute(normal,3))
   geometry.setAttribute('color',new T.Float32BufferAttribute(colors,3))
   const material=new T.MeshStandardMaterial({vertexColors:true,metalness:.29,roughness:.58})
+  structure?.(material)
   const hardware=new T.Mesh(geometry,material)
   hardware.receiveShadow=true
   root.add(hardware)

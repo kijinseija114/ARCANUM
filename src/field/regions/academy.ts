@@ -2,6 +2,7 @@ import { tint, type Ink, type Masonry, type Point } from '../village/geometry'
 import { dice, tau } from '../village/paint'
 import { arch, blossoms, halo, pennant, plot, star, turn, type Plot } from './sacredKit'
 import type { RegionModel } from './types'
+import { living,member,planterTree,walls } from './living'
 
 const ink = 0x292447, slate = 0x48436f, blue = 0x3556a0, violet = 0x654892
 const ash = 0x8b8bc1, pearl = 0xd3cbef, brass = 0xda904e, gold = 0xffdc8b
@@ -77,17 +78,23 @@ function gate(m: Masonry, z: number, scale: number) {
 function college(m: Masonry, p: Plot, index: number) {
   const { x, z, height, yaw } = p, observatory = p === orrery
   const eave = observatory ? 4.97 : height - 2.35
+  const key='college'+(index-1)
+  const bind=(part:string)=>m.bind(observatory?undefined:key+'-'+part)
   const roof = index % 3 === 1 ? violet : blue
   const w = p.halfX - .21, d = p.halfZ - .21
   m.frame(x, 0, z, yaw)
   for (const [y, h, o, c] of [
     [.25, .5, .2, slate], [.5, .11, .19, ash], [eave - .19, .23, .22, slate],
     [eave, .16, .43, ink], [eave + .083, .07, .46, gold],
-  ]) m.box(0, y, 0, 2 * (w + o), h, 2 * (d + o), c)
+  ]) {
+    bind(y<=.5?'base':'roof')
+    m.box(0, y, 0, 2 * (w + o), h, 2 * (d + o), c)
+  }
   const h = observatory ? .9 : 2
   m.box(0, eave + h, 0, 2 * w - 1.74, .23, 2 * d - 1.74, slate)
   for (let j = 0; j < 4; j++) {
     const a = j % 2 ? d : w, b = j % 2 ? w : d
+    bind(String(j))
     const front = j === 0, side = j % 2 === 1
     m.frame(x, 0, z, yaw + j * Math.PI / 2)
     const light = .85 + .19 * Math.cos(yaw + j * Math.PI / 2 + 1)
@@ -123,6 +130,7 @@ function college(m: Masonry, p: Plot, index: number) {
       }
       m.box(0, (eave + .33) * .5, b, 2 * a + .21, .125, .35, slate)
     }
+    bind('roof')
     const at = (t: number, f: number): Point => {
       const r = .46 - 1.4 * t ** .76
       return [f * (a + r), eave + .12 + (h - .12) * t, b + r]
@@ -282,10 +290,14 @@ function telescope(m: Masonry, p: Plot) {
 function wisteria(m: Masonry, p: Plot, i: number) {
   const rand = dice(1904 + i), h = p.height
   m.frame(p.x, 0, p.z, p.yaw)
+  const key='vine'+i
+  m.bind(key+'-bed')
   turn(m, 0, 0, 10, 0, .83, [[.245, .83, slate], [.295, .86, brass], [.335, .86, pearl], [.335, 0, ink]])
+  m.bind(key)
   blossoms(m, 0, .33, 0, .79, 0x429895, 0xe3a3ff, 367 + i)
   const fork: Point = [.22, h * .39, .07]
   m.beam([0, .25, 0], fork, .39, .217, 0x463457, 8, 0x654669)
+  m.bind(key+'-leaves')
   const leaf = i % 3 === 2 ? 0x514caa : 0x743f9e, tip = i % 3 === 2 ? 0x85c5ff : 0xe094ff
   const n = m.low ? 10 : 14
   for (let j = 0; j < n; j++) {
@@ -345,7 +357,14 @@ function skyline(m: Masonry) {
 }
 
 export const academy: RegionModel = {
-  obstacles: [orrery, ...spires, ...colleges, ...codices, ...trees, ...scopes, ...lamps],
+  obstacles: [orrery, ...spires, ...colleges.map(living), ...codices, ...trees.map(living), ...scopes, ...lamps],
+  outdoors:{radius:23,members:[
+    ...trees.flatMap((p,i)=>planterTree('vine'+i,p,.33,.39*p.height,.31,.295*p.height)),
+    ...colleges.flatMap((p,i)=>[
+      member('college'+i+'-base','masonry',{...p,height:.5}),
+      ...walls('college'+i,{...p,height:p.height-.5},p.halfX-.21,p.halfZ-.21,p.height-2.85,.5),
+    ]),
+  ]},
   moving: [
     {
       pivot: axis,
@@ -385,6 +404,7 @@ export const academy: RegionModel = {
     spires.forEach((p, i) => tower(m, p, i))
     colleges.forEach((p, i) => college(m, p, i + 1))
     trees.forEach((p, i) => wisteria(m, p, i))
+    m.bind()
     codices.forEach(p => lectern(m, p))
     scopes.forEach(p => telescope(m, p))
     lamps.forEach(p => beacon(m, p))

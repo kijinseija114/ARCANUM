@@ -36,8 +36,12 @@ export class Bridge {
   private brokenAt?:number
   get finished(){return !!this.run?.outcome}
   landmarks(f:WorldFrame):Landmark[] {
-    const prop=f.bodies[0]
-    return prop && !this.finished ? [{prop,position:prop.position,mode:'staff',kind:'cargo',primary:true,done:false}]:[]
+    const done=this.run?.outcome==='saved', prop=f.bodies[0]
+    if(!prop || this.finished && !done) return []
+    const b=f.basins![0]
+    const position=done ? vec3(b.center.x,b.meanLevel+.016,b.center.z) : prop.position
+    return [{kind:'cargo',mode:'staff',prop:done?undefined:prop,position,
+      done,primary:!done,litRadius:b.nx*b.dx*.5}]
   }
   read(f:WorldFrame) {
     const bridge:BridgeProgress=this.run??{...sample(f),stable:0,score:0,seconds:40}
@@ -57,9 +61,6 @@ export class Bridge {
       : !this.brokenAt && m.open && ball && ball.position.y<b.meanLevel+.02 ? 'sank'
       : stable>=90 ? 'saved' : seconds===0 ? 'timeout' : undefined
     const score=outcome==='saved'?Math.round(500+seconds*5+300/(1+spent/20000)):0
-    const ready=(this.run?.thickness??0)<.03 && m.thickness>=.03
     this.run={...m,stable,seconds,score,outcome,stress:Math.max(this.run?.stress??0,m.stress)}
-    if (f.tick===this.brokenAt) return '冰带弯裂，观察试球排水。'
-    if (ready) return '冰带已连通两岸，切到卸托试载。'
   }
 }

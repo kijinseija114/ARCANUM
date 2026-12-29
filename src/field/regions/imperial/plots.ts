@@ -21,9 +21,14 @@ function street(street: string, style: HomeStyle) {
     const threshold = tile === 'dusk' ? -.668 : tile === 'kingfisher' ? .57 : 0
     const loft = kind !== 'home' && kind !== 'herbs'
     const plot = { x, z, yaw, halfX: width / 2, halfZ: depth / 2 }
+    const window=(side:number)=>{
+      const span=plot.halfX-side*threshold-.95
+      return {u:side*(.81+span/2),half:(span-.16)*.5}
+    }
     return {
       ...plot, tile, loft, threshold, height: loft ? 7.24 : 4.84,
       door: { ...localPoint(plot, threshold, plot.halfZ), street, name, id, kind, halfWidth: .76,
+        windows:[window(-1),window(1)],
         decor: residence(kind) ? decor : undefined },
     }
   }

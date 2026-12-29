@@ -20,7 +20,7 @@ import { charge, spellError } from './equipment'
 import { MAX_PER_MODE, numberText } from './expedition'
 import type { Inscription, WorkshopSpell } from './grimoire'
 import { CircleGlyph, Compass, SpellGlyph } from './Heraldry'
-import { chapters, freeIndex, serial, touchHints } from './journey'
+import { chapters, freeIndex, serial, touchHints, trialOutcome } from './journey'
 import { Panels, type MenuProps } from './Panels'
 import { VillageSession, type FieldState } from './session'
 import './field.css'
@@ -79,6 +79,10 @@ function Status({ info, session }: MenuProps) {
     : progress.steam ? steamHint(progress.steam, info.slot)
     : progress.fire ? fireHint(progress.fire, info.slot) : progress.salvage && salvageHint(progress.salvage)
   const showingChallenge = !free && !step
+  const outcome = trialOutcome(progress)
+  const iceTrial = progress.crossing ?? progress.bridge
+  const timerOnly = iceTrial && info.usingHand && !readout
+  const failed = !!outcome && outcome !== 'saved'
   const festival = chapter.id === 'eclipse' || chapter.id === 'duet' || !!progress.glimmer || !!progress.salvage || !!progress.fire || !!progress.steam || !!progress.airplay || !!rescue || !!progress.bridge || !!progress.crossing || !!river
   const target = info.city && !step ? 'city' : free || step ? 'atlas' : progress.glimmer ? 'commission' : 'journey'
   const district = info.door?.street ?? info.room?.door.street ?? (info.city && precinct(info.position.x,info.position.z))
@@ -90,23 +94,25 @@ function Status({ info, session }: MenuProps) {
     <button className="v-map" onClick={() => session.input.open('atlas')} aria-label="打开世界地图" title="世界地图 · M">
       <Compass info={info}/>
     </button>
-    <div className="v-local">
+    <div className="v-local" data-ice-trial={iceTrial ? true : undefined}>
       <div className="v-location">
         <h1>{regions[region].name}</h1>
         <span>{district || (free ? regions[region].type : chapter.place)}</span>
       </div>
-      {(!session.input.game.commons && (!info.usingHand || info.city) || step) && <button className="v-quest" onClick={() => session.input.open(target)}
+      {(!session.input.game.commons && (!info.usingHand || !free || info.city) || step) && <button className="v-quest" onClick={() => session.input.open(target)}
         title={target === 'city' ? '皇城坊图 · N' : target === 'atlas' ? '世界地图 · M' : target === 'commission' ? '查看微光委托' : '选择关卡 · J'}>
         <span className="v-quest-head">
-          {!showingChallenge ? <MapIcon size={16}/> : progress.airplay || rescue ? <DoorOpen size={16}/> : progress.steam ? <Gauge size={16}/> : progress.fire ? <Flame size={16}/>
+          {!showingChallenge ? <MapIcon size={16}/> : failed ? <RotateCcw size={16}/> : progress.airplay || rescue ? <DoorOpen size={16}/> : progress.steam ? <Gauge size={16}/> : progress.fire ? <Flame size={16}/>
             : progress.salvage ? <Timer size={16}/> : progress.finished ? <Check size={16}/> : <b>{serial(info.chapter + 1)}</b>}
           <strong>{step && destination ? '前往' + regions[destination].name : info.city ?
             info.room?.door.name ?? (info.address ? '前往' + info.address.name : '皇城坊图') : progress.glimmer ? '微光委托' : chapter.title}</strong>
           {target === 'city' && <kbd className="v-key-tip">N</kbd>}
-          {!festival && showingChallenge && <span data-testid="journey-goal">{progress.label}</span>}
+          {showingChallenge && (!festival || timerOnly) && <span data-testid="journey-goal">
+            {timerOnly ? iceTrial.seconds+'s' : progress.label}
+          </span>}
           <ChevronRight size={15}/>
         </span>
-        {festival && showingChallenge && <span className="v-rites" data-testid="journey-goal">{progress.label}</span>}
+        {festival && showingChallenge && !timerOnly && <span className="v-rites" data-testid="journey-goal">{progress.label}</span>}
         {showingChallenge && progress.steam && <SteamGauge run={progress.steam}/>}
         {showingChallenge && readout && river && <span className="v-rites" data-testid="river-state" style={{display:'flex',alignItems:'center',gap:9}}>
           <svg viewBox="0 0 60 60" width="48" height="48" role="img" aria-label="冰渠厚度俯视图，橙色低于 3 毫米，蓝色达标">
@@ -129,9 +135,9 @@ function Status({ info, session }: MenuProps) {
           {progress.airplay.sealed ? '密闭' : '通风'} · 门{progress.airplay.door ? '开' : '关'} · 窗{progress.airplay.window ? '开' : '关'} · {progress.airplay.speed.toFixed(1)} m/s
         </span>}
         {showingChallenge && <span className="v-rule-line"><i style={{ width: progress.value * 100 + '%' }}/></span>}
-        <span className="v-hint">{info.room ? cityHint : step ? '向' + step.direction + '走到「' + regions[step.to].name + '」路标' : info.city ? cityHint : free ? hint : challengeHint ?? (progress.finished ? '挑战完成' : progress.glimmer ? glimmerHint(progress.glimmer) : <>
+        {(step || (!failed && !iceTrial && chapter.id!=='lantern')) && <span className="v-hint">{info.room ? cityHint : step ? '向' + step.direction + '走到「' + regions[step.to].name + '」路标' : info.city ? cityHint : free ? hint : challengeHint ?? (progress.finished ? '挑战完成' : progress.glimmer ? glimmerHint(progress.glimmer) : <>
           <span className="v-key-tip">{chapter.hint}</span><span className="v-touch-tip">{touchHints[chapter.id]}</span>
-        </>)}</span>
+        </>)}</span>}
       </button>}
       {showingChallenge && detailed && <button className="v-observe" aria-expanded={readout}
         onClick={e => { setReadout(v => !v); if (e.detail) session.input.focus() }}><Gauge size={15}/>{readout ? '收起读数' : '现场读数'}</button>}
@@ -194,8 +200,7 @@ function Reserve({ info }: MenuProps) {
       {info.circles.length > 0 && <span>地阵 <b>{info.circles.length} / {MAX_PER_MODE}</b></span>}
       {info.count > 0 && <span>召唤 <b>{info.count}</b></span>}
     </p>}
-    {info.title && !info.usingHand ? <div className="v-cost" data-testid="v-cost">{info.title} · 已耗 {numberText(info.cost)} MP</div>
-      : info.chapter === 0 && <div className="v-cost"><kbd>WASD</kbd> 移动 <kbd>Shift</kbd> 奔跑 <span>拖动转向</span></div>}
+    {info.title && (!info.usingHand || info.inspecting) && <div className="v-cost" data-testid="v-cost">{info.title} · 已耗 {numberText(info.cost)} MP</div>}
   </section>
 }
 
@@ -229,7 +234,11 @@ function Actions({ info, session }: MenuProps) {
   return <>
     <div className="v-joystick" role="group" aria-label="移动摇杆" onPointerDown={joy} onPointerMove={joy}
       onPointerUp={joy} onPointerCancel={joy} onLostPointerCapture={joy}><i><Footprints size={18}/></i></div>
-    {info.usingHand ? <HandBelt info={info} choose={art=>input.art(art)}/> : <section className="v-actions" aria-label="施法操作" data-gesture={info.gesture}
+    {info.usingHand ? <section aria-label="施法操作" data-gesture={info.gesture}>
+      <HandBelt info={info} choose={art=>input.art(art)}/>
+      {info.chapter!==freeIndex && <button className="v-unbind" aria-keyshortcuts={String(info.slot+1)} onClick={()=>input.choose(info.slot)}>
+        <SpellGlyph slot={info.slot} spell={info.spell}/>{info.spell.title}</button>}
+    </section> : <section className="v-actions" aria-label="施法操作" data-gesture={info.gesture}
       style={{ '--casting': info.casting * 360 + 'deg' } as CSSProperties}>
       {(placing || info.prepared > 0) && <button className="v-store" {...press(() => input.inscribe())}
         title={placing ? '留下法阵，稍后启动 · F' : '一起启动所有待机法阵 · F'}>
@@ -249,8 +258,8 @@ function Actions({ info, session }: MenuProps) {
         {placing ? <Check size={31}/> : <CircleGlyph staff/>}<span>{placing ? '落阵' : '施法'}</span><kbd>空格</kbd>
       </button>
     </section>}
-    {!info.usingHand && info.art && !placing && !input.inspecting &&
-      <button className="v-unbind" aria-label="直接施法" aria-keyshortcuts="Z" title="回到直接施法 · Z" onClick={()=>input.art()}>
+    {!info.usingHand && info.art && !placing &&
+      <button className="v-unbind" aria-label="直接施法" aria-keyshortcuts="Z" onClick={()=>input.art()}>
         <Rune art={info.art}/>直接施法</button>}
   </>
 }
@@ -315,13 +324,26 @@ function Overlay(props: MenuProps) {
     <div className="v-hud" inert={!!info.panel} aria-hidden={info.panel ? true : undefined} data-quiet={info.quiet} data-mode={info.preview ? 'ground' : 'staff'}
       data-testid="village-hud" data-chapter={chapters[info.chapter].id} data-tick={info.tick}
       data-hand={info.usingHand?info.art:undefined} data-charging={info.charging} data-contact={info.contact}
+      data-locked={info.locked} data-blocked={info.blocked} data-starved={info.starved}
       data-surface={info.surface} data-ice={info.ice} data-fire={info.fire} data-current={info.flow?.toFixed(4)}
       data-spent={info.total} data-spring={info.spring}
+      data-parcel={info.parcel} data-west-gate={info.westGate}
       data-radiance={info.exposure.heat.toFixed(2)} data-breath={info.exposure.breath.toFixed(2)}
+      data-field-fire={info.fieldFire} data-soot={info.soot} data-scorched={info.scorched}
+      data-flood={info.flood} data-fallen={info.fallen} data-gust={info.gust}
+      data-front-open={info.frontOpen} data-front-broken={info.frontBroken}
+      data-front-in={info.frontIn} data-front-out={info.frontOut}
+      data-earth={info.earth} data-soil={info.soil} data-embers={info.embers}
+      data-arrived-water={info.arrivals?.waterKg} data-sent-water={info.departures?.waterKg}
+      data-arrived-load={info.arrivals?.solidKg} data-sent-load={info.departures?.solidKg} data-arrived-fuel={info.arrivals?.solidFuelJ}
+      data-arrived-soot={info.arrivals?.wetSootKg} data-wet-soot={info.wetSoot}
+      data-arrived-silt={info.arrivals?.sedimentKg} data-scour={info.scour} data-silt={info.sediment}
+      data-arrived-ash={info.arrivals?.embers} data-sent-ash={info.departures?.embers}
+      data-arrived-steam={info.arrivals?.steamKg} data-arrived-smoke={info.arrivals?.smokeKg} data-lift={info.lift} data-indoor-smoke={info.indoorSmoke}
       data-breaks={info.breaks} data-spill={info.spill} data-draft={info.draft??0} data-transfer={info.transfer}
       data-jets={info.venting} data-burned={info.flames??0}
       data-variant={info.challenge.variantId} data-rule-version={info.challenge.ruleVersion}
-      data-attempt={info.attemptId} data-complete={info.progress.finished}
+      data-attempt={info.attemptId} data-complete={info.progress.finished} data-trial={trialOutcome(info.progress)}
       data-pressure={info.progress.smoke?.pressure ?? info.progress.steam?.gaugePa ?? info.progress.airplay?.gaugePa} data-valve={info.progress.steam?.chamber?.valve}
       data-sealed={info.progress.airplay?.sealed} data-steamed={info.progress.airplay?.ready} data-broken={info.progress.airplay?.broken}
       data-region={info.region} data-explored={info.explored.join(' ')} data-y={info.position.y.toFixed(3)}

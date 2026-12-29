@@ -3,6 +3,7 @@ import type {FieldOptions} from '../world/field'
 import {groundHeight} from '../world/water-geometry'
 import {bathhouse} from './objectives/airplay'
 import {villageCanal} from './waterways'
+import {landing,parcel} from './millRun'
 
 // Village coordinates in metres. These identify initial instrument positions,
 // not persistent targets. Spells aimed at a moving pot must follow its pose.
@@ -19,7 +20,9 @@ export const commonsSites = {
   window:vec3(4.75,1.32,-3),
   wood:vec3(3.25,.42,-4.34),
   hearth:vec3(2.24,.23,-1.37),
-  kindling:vec3(5.16,.166,-2.668),
+  // The bathkeeper's smaller bundle faces the same way as the main load.
+  // Leave a real gap: only radiation reaches it until somebody moves a log.
+  kindling:vec3(3.824,.22,-1.149),
 }
 
 // The low andiron is solid but leaves the room's air volume connected.
@@ -27,6 +30,12 @@ export const commonsSites = {
 export const andiron={
   x:commonsSites.wood.x,z:commonsSites.wood.z+.5,halfX:.485,halfZ:.047,height:.195,furnishing:true,
 }
+
+// Visible section shared by the fixed pipe and its moving water marks.
+export const westPipe:[number,number,number][]=[
+  [-5.185,.475,2.05],[-5.02,.475,2.05],[-5.02,.475,1.24],
+  [-4.86,.41,1.12],[-3.25,.055,1.12],[-2.95,.055,1.23],[-2.95,.055,1.5],
+]
 
 // Keep the original level floor and all travel routes outside the apron.
 // Heights use the same x-major samples and triangle diagonals as Rapier.
@@ -50,16 +59,17 @@ export function commonsField(base:FieldOptions):FieldOptions {
   const house=bathhouse.map(panel=>({...panel,x:panel.x+4,z:panel.z-3.14}))
   return {
     ...base,
-    elevation:apron.elevation!.slice(),
-    obstacles:[...base.obstacles,...house,andiron,
+    elevation:apron.elevation!.slice(),sharpEdges:true,
+    obstacles:[...base.obstacles,...house,andiron,landing,
       {part:'window',x:drop.x,z:drop.z,halfX:.06,halfZ:.05,base:drop.y-.0065,height:drop.y+.0065,strengthPa:1e7},
       {part:'window',x:tray.x,z:tray.z,halfX:.085,halfZ:.085,base:.31,height:.3235,strengthPa:1e7}],
     props:[...base.props,
-      {role:'test',shape:'Cube',packing:'logs',position:{...wood}},
+      {role:'test',shape:'Cube',packing:'logs',openStack:true,position:{...wood}},
       {role:'test',shape:'Stone',position:vec3(4.75,.19,-4.34),size:.19,massKg:9},
       {role:'test',shape:'Stone',material:'Metal',position:vec3(drop.x,drop.y+.039,drop.z),size:.032,massKg:1.08,
         verticalGuide:true,color:{kind:'Color',r:1,g:.67,b:.12}},
-      {role:'test',shape:'Cube',packing:'logs',position:{...commonsSites.kindling},size:.16,massKg:.85}],
+      {role:'test',shape:'Cube',packing:'logs',openStack:true,position:{...commonsSites.kindling},size:.22,massKg:.14},
+      {...parcel,position:{...parcel.position}}],
     vessels:[
       {center:vec3(tray.x,.44,tray.z),layers:[['##','##'],['##','##'],['##','##'],['^^','^^']],
         dx:.055,dryKg:.85,waterKg:1.9,temperatureC:8,oilKg:.32,oilTemperatureC:20},

@@ -1,8 +1,12 @@
+import type {WorldFrame,Vec3} from '../contracts'
+import {LandscapeSound} from './acoustics'
+
 // Short, locally synthesized bell tones. The audio context is only created
 // after the player explicitly enables sound from a user gesture.
 export class Bells {
   private context?: AudioContext
   private master?: GainNode
+  private landscape?: LandscapeSound
   enabled = false
 
   toggle() {
@@ -17,7 +21,14 @@ export class Bells {
     if (this.enabled) this.chord([0, 7, 12], .069)
   }
 
+  scene(frame:WorldFrame,ear:Vec3,yaw:number) {
+    if(!this.enabled||!this.context||!this.master)return
+    this.landscape??=new LandscapeSound(this.context,this.master)
+    this.landscape.update(frame,ear,yaw)
+  }
+
   mute(hidden: boolean) {
+    if(hidden||!this.enabled)this.landscape?.quiet()
     if (this.context && this.master) this.master.gain.setTargetAtTime(this.enabled && !hidden ? .075 : 0,
       this.context.currentTime, .022)
   }
@@ -42,6 +53,8 @@ export class Bells {
   }
 
   dispose() {
+    this.landscape?.quiet()
+    this.landscape=undefined
     if (this.context) void this.context.close().catch(() => {})
   }
 }

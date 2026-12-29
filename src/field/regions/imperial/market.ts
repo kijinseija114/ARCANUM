@@ -2,6 +2,7 @@ import { type Masonry, type Point } from '../../village/geometry'
 import type { Obstacle } from '../../village/map'
 import { lantern, sunSeal } from '../palace'
 import type { RegionModel } from '../types'
+import { living,member } from '../living'
 
 type Wares = 'fruit' | 'pottery' | 'fabric'
 interface Stall extends Obstacle { yaw: number; wares: Wares; cloth: number }
@@ -9,7 +10,7 @@ const stall = (x: number,z: number,yaw: number,wares: Wares,cloth: number): Stal
   ({ x,z,yaw,wares,cloth,halfX: 1.66,halfZ: .75,height: 3.31 })
 const shops = [
   // Copper Market is a small square inside the western residential block.
-  stall(-28.23,12.37,.08,'fruit',0xc93939),
+  stall(-28.23,12.21,.08,'fruit',0xc93939),
   stall(-30.21,15.31,Math.PI/2,'fabric',0x405592),
   stall(-25.72,15.13,-Math.PI/2,'pottery',0x318775),
   // Parallel rows become the lantern market on the way to the south gate.
@@ -56,18 +57,33 @@ function goods(m: Masonry, kind: Wares) {
   }
 }
 
-function awning(m: Masonry, shop: Stall) {
+export const marketFrames=shops.flatMap((p,i)=>{
+  const key='booth'+i
+  return [
+    member(key,'rail',{...p,height:1}),
+    ...[-1,1].map(s=>member(key+'-'+s,'post',{
+      x:p.x+s*1.49*Math.cos(p.yaw),z:p.z-s*1.49*Math.sin(p.yaw),yaw:p.yaw,
+      halfX:.068,halfZ:.65,height:1.54},1)),
+    member(key+'-top','awning',{...p,halfX:1.89,halfZ:1.03,height:.66},2.54),
+  ]
+})
+
+function awning(m: Masonry, shop: Stall, i:number) {
+  const key='booth'+i
+  m.bind(key)
   const { cloth } = shop
   m.frame(shop.x,0,shop.z,shop.yaw)
   m.box(0,.52,0,3.26,.87,1.31,dark)
   m.box(0,.535,0,3.19,.67,1.34,cloth)
   m.box(0,.93,0,3.39,.145,1.49,plank)
   for (const s of [-1,1]) {
+    m.bind(key+'-'+s)
     m.box(s*1.49,1.54,-.6,.13,3.08,.13,dark)
     m.box(s*1.49,1.26,.6,.105,2.52,.105,plank)
     m.beam([s*1.49,3.06,-.63],[s*1.49,2.58,.99],.053,.053,red,4)
     lantern(m,s*1.49,2.04,.77,.18)
   }
+  m.bind(key+'-top')
   for (let j=0;j<9;j++) {
     const a = (j-4.5)*.4, b = a+.4, color = j%2 ? 0xffd38d : cloth
     m.quad([a,2.61,1.03],[b,2.61,1.03],[b,3.16,-.84],[a,3.16,-.84],color,undefined,dark)
@@ -77,7 +93,9 @@ function awning(m: Masonry, shop: Stall) {
   }
   m.box(0,3.13,-.88,3.8,.14,.1,plank)
   m.box(0,2.61,1.03,3.77,.096,.09,gold)
+  m.bind(key)
   goods(m,shop.wares)
+  m.bind()
 }
 
 // Each cord is attached to the facing eaves and bows in the centre.
@@ -101,13 +119,13 @@ function festoon(m: Masonry, [x,z,width,h]: number[]) {
 }
 
 export const market: RegionModel = {
-  obstacles: shops,
+  obstacles: shops.map(living),
   overhangs: [
-    ...shops.map(p => ({...p,halfX:1.9,halfZ:1.09,base:2.12})),
+    ...shops.map(p => ({...p,halfX:1.9,halfZ:1.09,base:2.12,living:true})),
     ...strings.map(([x,z,width,h]) => ({x,z,halfX:width/2,halfZ:.39,base:h-width*.078-.58,height:h+.04})),
   ],
   build(m) {
-    for (const plot of shops) awning(m,plot)
+    shops.forEach((plot,i)=>awning(m,plot,i))
     for (const placement of strings) festoon(m,placement)
     m.frame()
   },

@@ -122,7 +122,8 @@ const fragment = /* glsl */`
       float edge=min(min(dist.x,dist.y),min(dist.z,dist.w));
       float frame=1.-smoothstep(.067,.101,edge);
       float gold=1.-smoothstep(.034,.058,edge);
-      vec3 trim=mix(vec3(.025,.044,.065),vec3(.74,.36,.079),gold);
+      vec3 enamel=mix(vec3(.74,.36,.079),vec3(.071,.27,.32),data.z);
+      vec3 trim=mix(vec3(.025,.044,.065),enamel,gold);
       trim*=.62+.45*max(0.,dot(lightN,l));
       vec3 glass=mix(vec3(.096,.33,.45),vec3(.76,.90,1.),fresnel);
       rgb=mix(glass,trim,frame)+.46*spec;
@@ -232,7 +233,7 @@ export function createVessels(scene:T.Scene, workshop:boolean, seconds:T.IUnifor
     if (water) { water.count = 0; water.visible = false }
     if (gas) { gas.count = 0; gas.visible = false }
   }
-  function upload(vessels: readonly VesselFrame[]) {
+  function upload(vessels: readonly VesselFrame[],commons=false) {
     reset()
     for (const v of vessels) {
       q.copy(v.rotation)
@@ -249,7 +250,9 @@ export function createVessels(scene:T.Scene, workshop:boolean, seconds:T.IUnifor
         translation.copy(wall.center).applyQuaternion(q).add(v.center)
         scale.copy(wall.half).multiplyScalar(2)
         glass.setMatrixAt(glass.count,m.compose(translation,q,scale))
-        glass.setColorAt(glass.count++,rgb.setRGB(masks[i].normal,masks[i].mask,0))
+        // The bathhouse pressure vessel has blue enamel pipes, not a
+        // golden recess matching the width of cargo on the canal.
+        glass.setColorAt(glass.count++,rgb.setRGB(masks[i].normal,masks[i].mask,Number(commons && v.dx>.1)))
       }
       scale.setScalar(v.dx)
       // Match neighbouring partial surfaces at the same lattice corner.

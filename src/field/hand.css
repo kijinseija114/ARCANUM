@@ -22,6 +22,12 @@
 .v-hud[data-hand] .v-reserve { width: clamp(165px,16vw,234px); }
 .v-hud[data-hand] .v-mp-line { display:none; }
 .v-hud[data-hand] .v-meter { height:8px; padding:1px; margin-left:3px; }
+.v-hud[data-starved=true] .v-meter { outline:2px solid #ffc479; background:#9d354c; }
+.v-hud[data-trial]:not([data-trial=saved]) .v-complete { border-color:#c6cbde; color:#e1e6fb; }
+.v-hud[data-trial]:not([data-trial=saved]) .v-rule-line i { background:#acb8d3; box-shadow:none; }
+.v-hud[data-hand] .v-unbind { bottom:calc(var(--bottom) + 103px); white-space:nowrap; }
+.v-hud[data-hand] .v-unbind .v-glyph { width:26px; height:26px; }
+.v-hud[data-hand] .v-unbind svg { height:24px; color:var(--tone); }
 .v-hud[data-hand] .v-vitals { gap:13px; }
 .v-hud[data-hand] .v-vitals i { height:7px; padding:1px; }
 .v-hud[data-hand] .v-station { gap:4px; }
@@ -48,7 +54,7 @@
 .v-hand button[aria-pressed=true] span { color:#ffebbe; font-weight:700; }
 .v-hand button:active i { scale:.93; }
 .v-hand button:hover i { border-color:#fff6d9; }
-.v-hand kbd,.v-unbind kbd { align-self:center; font:12px/18px var(--mono); border:1px solid #fee5bc94; color:#ffe8be; padding:0 5px;
+.v-hand kbd { align-self:center; font:12px/18px var(--mono); border:1px solid #fee5bc94; color:#ffe8be; padding:0 5px;
   border-radius:4px; background:#16192b8a; }
 .v-hand kbd { margin-bottom:19px; }
 .v-dwell { position:absolute; bottom:calc(100% + 12px); right:0; width:max-content; max-width:240px;
@@ -61,7 +67,7 @@
 @media (prefers-reduced-motion:no-preference) {
   .v-hand button i,.v-hand svg { transition:width .16s,height .16s,box-shadow .16s,border-color .16s; }
 }
-@media (pointer:coarse),(max-width:740px) { .v-hand kbd,.v-unbind kbd { display:none; } }
+@media (pointer:coarse),(max-width:740px) { .v-hand kbd { display:none; } }
 @media (max-width:740px) {
   .v-hud[data-hand] .v-map { width:80px; }
   .v-hud[data-hand] .v-reserve { width:118px; bottom:var(--bottom); }
@@ -80,6 +86,11 @@
   .v-hud[data-hand] .v-reserve { width:102px; }
   .v-hand button {width:49px;}
   .v-hud[data-hand] .v-station .v-lab-toggle {min-width:34px;padding:0 6px;}
+}
+@media (max-width:585px),(max-height:480px) {
+  .v-hud .v-local[data-ice-trial] { grid-template-columns:max-content max-content; gap:5px 6px; }
+  .v-local[data-ice-trial] > :is(.v-quest,.v-location) { grid-column:1 / -1; }
+  .v-hud .v-local[data-ice-trial] .v-clock { padding-inline:6px; }
 }
 @media (max-height:480px) {
   .v-hud[data-hand] .v-reserve { bottom:var(--bottom);width:122px; }

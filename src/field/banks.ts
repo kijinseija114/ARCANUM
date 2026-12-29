@@ -1,6 +1,6 @@
 import * as T from 'three'
 import type {BasinFrame,PanelFrame,WorldFrame} from '../contracts'
-import {belongs} from '../rendering/basins'
+import {belongs,trayBasin} from '../rendering/basins'
 import {millAngle,millHouse,millSeat,paddles} from './watermill'
 import {reducedMotion} from '../rendering/shared'
 import {commonsSites} from './commons'
@@ -61,7 +61,7 @@ function rim(m:Masonry,b:BasinFrame,panels:readonly PanelFrame[],seed:number) {
   }
   for(const p of panels) {
     if(p.broken || p.hidden || !belongs(p,b)) continue
-    const across=p.half.x>p.half.z, extent=across?w:d
+    const across=p.half.x>p.half.z, extent=2*Math.max(p.half.x,p.half.z)
     const nx=across?0:Math.sign(p.center.x-x),nz=across?Math.sign(p.center.z-z):0
     const stone=(u:number,h:number,width:number,height:number,depth:number,color:number,offset=0)=>{
       m.box(p.center.x+(across?u:offset*nx),h,p.center.z+(across?offset*nz:u),across?width:depth,height,across?depth:width,color)
@@ -213,10 +213,12 @@ export function createBanks(scene:T.Scene) {
   }
   function update(frame:WorldFrame) {
     const beds=frame.basins?.filter(b=>b.bank)??[]
-    if(!beds.length) {if(mesh) clear();last='';return}
     const panels=frame.panels??[]
+    const tray=panels.find(p=>trayBasin(p,frame.basins))
+    if(!beds.length && !tray) {if(mesh) clear();last='';return}
     const signature=beds.map(b=>[b.center.x,b.center.y,b.center.z,b.nx,b.nz,b.dx,b.bank,b.pipe?.opening].join('/')).join('|')+
-      panels.map(p=>p.broken?'x':isLatch(p)&&p.open?'o':'-').join('')
+      panels.map(p=>p.broken?'x':isLatch(p)&&p.open?'o':'-').join('')+
+      (tray?'/'+tray.center.z:'')
     if(last===signature) return rotate(beds)
     last=signature
     clear()
@@ -242,8 +244,15 @@ export function createBanks(scene:T.Scene) {
     // Small metal release catches follow the structural panels.
     for(const p of panels) {
       if(!isLatch(p) || p.broken || p.hidden) continue
-      const {x,y,z}=handlePoint(p)
-      m.beam([p.center.x,p.center.y,p.center.z],[x,y,z],.016,.009,gold,7)
+      const {x,y,z}=handlePoint(p,frame.basins)
+      if(p===tray) {
+        // Put the handle outside the stroke across the water. Its shaft
+        // retracts with the actual tray, even when activated by a spell.
+        const base=p.center.y
+        m.beam([p.center.x+.092,base,z],[x,base,z],.018,.018,copper,8,gold)
+        m.beam([x,base-.064,z],[x,base+.017,z],.035,.048,dark,8,gold)
+        m.beam([x,base,z],[x,y,z],.018,.018,gold,8)
+      } else m.beam([p.center.x,p.center.y,p.center.z],[x,y,z],.016,.009,gold,7)
       m.beam([x,y-.042,z],[x,y+.025,z],.036,.061,dark,8,copper)
       m.beam([x,y+.025,z],[x,y+.075,z],.061,.015,p.open?0x3ab7ab:0xf29b32,8,cream)
     }

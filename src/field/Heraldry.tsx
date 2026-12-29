@@ -18,6 +18,7 @@ const tether = <g transform="rotate(34)">
   <path d="M-13 4Q-18 -10 -5 -16M13 4Q18 -10 5 -16"/>
 </g>
 const challengeGlyphs = new Map([
+  ['Mend', <g key="mend"><path d="M-18 3L0 12L18 3M-17 10L0 18L17 10M0 -17V6M-11 -12L11 1M11 -12L-11 1M-5 -15L0 -10L5 -15"/></g>],
   ['ColdLink', <g key="link"><path d="M-6 -14L-15 0L-6 14M6 -14L15 0L6 14M-10 0H10M0 -18V18M-5 -4L0 0L-5 4M5 -4L0 0L5 4"/></g>],
   ['Weave', <g key="weave"><path d="M-16 8L0 0L16 8L0 16ZM-8 4L8 12M8 4L-8 12M0 -17V-3M-6 -14L6 -6M6 -14L-6 -6"/></g>],
   ['Unlatch', <g key="unlatch"><circle cx="0" cy="-8" r="6"/><path d="M-16 2L-8 14M16 2L8 14M0 2V14M-4 10L0 14L4 10"/></g>],

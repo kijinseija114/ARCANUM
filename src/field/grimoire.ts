@@ -35,6 +35,9 @@ export interface WorkshopSpell {
 
 export interface Inscription extends Partial<WorkBinding> {
   aimPanel?: 'wall'
+  /** The workshop program reads a world point. Use the first visible
+   * surface in free roam, independent of the source or graph name. */
+  aimSurface?: boolean
   name: string
   title: string
   source?: string
@@ -82,6 +85,7 @@ function workshopInscription(name: string, program?: ProgramData, work?: WorkBin
   return inscribe({
     name: program?.name ?? name, title: '工坊法术', tint: '#fface4', radius: size.radius,
     mana, program, error,
+    aimSurface: program?.code.instructions.some(ins => ins.op === 'HOST' && ins.name === 'cast_aim'),
     summary: '携带工坊里的当前法术。若入口需要实体，会传入所指的目标或就近的晶石。',
   }, work)
 }

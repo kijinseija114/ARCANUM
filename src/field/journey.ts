@@ -59,6 +59,7 @@ const altar = vec3(0, 0, -2.7)
 const duo = [vec3(-3.35, 0, -2.85), vec3(3.35, 0, -2.85)]
 
 import { roomPanels } from './regions/roomPanels'
+import {grove} from './village/grove'
 import { districtWater } from './waterways'
 
 export function fieldOptions(chapter: Chapter, area = villageTerrain): FieldOptions {
@@ -76,9 +77,15 @@ export function fieldOptions(chapter: Chapter, area = villageTerrain): FieldOpti
     const elevation = area.height === flat ? undefined : Float32Array.from({ length: 181 ** 2 },
       (_, i) => area.height(Math.floor(i / 181) / 2 - 45, (i % 181) / 2 - 45))
     const water=chapter.id==='free' && !area.indoors ? districtWater(area.district) : undefined
-    const obstacles=area.room ? roomPanels(area.room, area.walls) : area.district==='farm' ?
-      [...area.walls,...area.overhangs.map(o=>({...o,furnishing:true}))] : area.walls
-    return { obstacles,
+    const outdoors=chapter.id==='free'&&!area.indoors?area.outdoors??{radius:Math.ceil(area.edge)+1}:undefined
+    const walls=outdoors?area.walls.filter(o=>!o.living):area.walls
+    const obstacles=area.room ? roomPanels(area.room,walls) : area.district==='farm' ?
+      [...walls,...area.overhangs.map(o=>({...o,furnishing:true}))] : walls
+    const door=chapter.id==='free'?area.room?.door:undefined
+    const facade=door?{x:door.x,z:door.z,yaw:door.yaw,
+      windows:door.windows,
+      scale:door.halfWidth/(['throne','archive','feast','orrery'].includes(door.kind)?1.43:1.05)}:undefined
+    return { obstacles,outdoors,facade,
       props:props.concat(water?.props??[]), elevation,basins:water?.basins,vessels:water?.vessels }
   }
   const beacons = chapter.id === 'lantern' ? [[-3.85, -.65], [0, -4.25], [3.85, -.65]]
@@ -111,11 +118,13 @@ export function fieldOptions(chapter: Chapter, area = villageTerrain): FieldOpti
       {role:'focus',shape:'Crystal',size:.33,position:vec3(-5.62,1.49,.31),color:color(1,.69,.37)},
       {role:'test',shape:'Cube',packing:'slats',position:vec3(-5.64,.42,-1.05)},
       {role:'test',shape:'Stone',position:vec3(-4.72,.29,-1.52),size:.276,massKg:4.2},
-      {role:'test',shape:'Cube',packing:'logs',position:vec3(4.5,.42,-.5)},
+      {role:'test',shape:'Cube',packing:'logs',openStack:true,position:vec3(4.5,.42,-.5)},
       {role:'test',shape:'Stone',position:vec3(5.6,.35,-1.8)},
-      {role:'test',shape:'Stone',position:{...commonsSites.hearth},size:.205,massKg:2.25,heatJ:1368000},
+      // A tempering stone at 590 °C. Passive cooling leaves it intact,
+      // rapid conduction into the ice can still fracture it.
+      {role:'test',shape:'Stone',position:{...commonsSites.hearth},size:.205,massKg:2.25,heatJ:1026000},
     )
-    return commonsField({ obstacles: area.walls, props })
+    return commonsField({obstacles:area.walls.filter(o=>!o.living),props,outdoors:grove})
   } else if (!beacons.length) {
     props.push({ role: 'focus', shape: 'Crystal', position: vec3(11, 1.65, 8), color: color(.6, .73, 1) })
   }
@@ -135,6 +144,8 @@ export interface Landmark {
   kind: 'lantern' | 'pad' | 'gate' | 'altar' | 'cargo'
   done: boolean
   primary: boolean
+  /** A completed inlay stays lit at this radius, in world units. */
+  litRadius?: number
   prop?: SceneBody
   mode?: 'ground' | 'staff'
 }
@@ -152,6 +163,11 @@ export interface ChallengeProgress {
   airplay?: AirProgress
   smoke?: SmokeProgress
   bridge?: BridgeProgress
+}
+
+// A timed trial can end without success. Audio and visuals share the verdict.
+export function trialOutcome(p:ChallengeProgress) {
+  return (p.fire ?? p.steam ?? p.airplay ?? p.smoke ?? p.bridge ?? p.crossing ?? p.river)?.outcome
 }
 
 // Trials consume measured contacts, positions, caster motion and VM cost.
@@ -293,14 +309,14 @@ export class Journey {
       return message
     }
     if(this.crossing) {
-      const message=this.crossing.observe(frame,actor)
+      this.crossing.observe(frame,actor)
       this.done=this.crossing.finished
-      return message
+      return
     }
     if (this.bridge) {
-      const message = this.bridge.observe(frame, spent)
+      this.bridge.observe(frame, spent)
       this.done = this.bridge.finished
-      return message
+      return
     }
     if (this.smoke) {
       const message = this.smoke.observe(frame, spent)

@@ -5,12 +5,14 @@ import type { Landmark } from './journey'
 import { clamp, horizontal, REACH, sight, villageTerrain } from './motion'
 import { flat } from './regions/height'
 import type { ScenerySight } from './regions/occlusion'
+import {Cutaway} from './cutaway'
 
 const pitch = .193
 const zoom = 7.05
 const position = (v: T.Vector3) => vec3(v.x, v.y, v.z)
 
 export class ChaseCamera {
+  readonly cutaway=new Cutaway()
   area = villageTerrain
   scenery?: ScenerySight
   readonly camera = new T.PerspectiveCamera(50, 1.6, .055, 285)
@@ -27,9 +29,35 @@ export class ChaseCamera {
   private fresh = true
   closeView = false
   shoulderView=false
-  private framing=false
+  private commons=false
+  private testStand=false
+  private right=0
+  private down=0
+  private shoulderShift=0
+  private shelter=0
 
-  reset() {
+  // The first view and the player's recenter action must show the same
+  // patch of ground. At the ford the camera looks over the brim of the hat.
+  frameVillage(chapter:string,commons:boolean) {
+    this.commons=commons
+    this.resize(this.camera.aspect,1)
+    this.testStand=chapter==='bridge'
+    if(commons) {
+      this.distance=5.4
+      this.pitch=.318
+    } else if(chapter==='crossing') {
+      this.distance=5.45
+      this.pitch=1.04
+    } else if(chapter==='bridge') {
+      this.distance=3.55
+      this.pitch=.69
+    } else if(chapter==='river') {
+      this.distance=3.55
+      this.pitch=.64
+    } else if(chapter==='smoke') this.distance=4.9
+  }
+
+  reset(keepViewport=false) {
     this.yaw = 0
     this.pitch = this.area.indoors ? .127 : this.area.edge > 30 ? .081 : pitch
     this.arm = this.distance = this.area.indoors ? 4.94 : zoom
@@ -39,12 +67,22 @@ export class ChaseCamera {
     this.fresh = true
     this.takenOver = false
     this.closeView = false
-    this.frameViewport()
+    this.shoulderShift=0
+    this.shelter=0
+    if(keepViewport) this.applyLens()
+    else this.frameViewport()
   }
 
-  turn(dx: number, dy: number) {
+  turn(dx: number, dy: number, finger=false) {
+    if(this.commons && finger) {
+      // A thumb sweeps a shallow arc across the glass. Damp that arc's
+      // minor axis without losing diagonals or short fine adjustments.
+      const ax=Math.abs(dx),ay=Math.abs(dy)
+      if(ay<ax*.52)dy*=.26
+      if(ax<ay*.52)dx*=.36
+    }
     this.yaw -= dx * .005
-    this.pitch = clamp(this.pitch + dy * .0045, -.055, 1.22)
+    this.pitch = clamp(this.pitch + dy * (this.commons && finger?.0033:.0045), this.commons?.095:-.055, 1.22)
     this.takenOver = true
   }
 
@@ -53,9 +91,12 @@ export class ChaseCamera {
     this.takenOver = true
   }
 
+  private get apronFit(){
+    return this.commons?clamp((.68-this.camera.aspect)/.22,0,1):0
+  }
   resize(width: number, height: number) {
     this.camera.aspect = width / height
-    this.camera.fov = (this.area.indoors ? 58 : 50) + 14 * clamp(1 - this.camera.aspect, 0, .75)
+    this.camera.fov = (this.area.indoors ? 58 : 50) + 14 * clamp(1 - this.camera.aspect, 0, .75) + 12.5*this.apronFit
     this.camera.updateProjectionMatrix()
     this.fresh = true
   }
@@ -63,16 +104,22 @@ export class ChaseCamera {
   /** Move the optical centre in viewport fractions without changing yaw or
    * perspective. Rendering, ray picking and world markers share this lens. */
   frameViewport(right = 0, down = 0) {
-    this.framing=!!(right || down)
+    this.right=right
+    this.down=down
+    this.applyLens()
+  }
+
+  private applyLens() {
+    const right=this.right+this.shoulderShift,down=this.down
     if (!right && !down) {
-      this.camera.clearViewOffset()
+      if(this.camera.view?.enabled) this.camera.clearViewOffset()
       return
     }
     const { aspect } = this.camera
     this.camera.setViewOffset(aspect, 1, -aspect * right, -down, aspect, 1)
   }
 
-  update(dt: number, feet: Vec3, frame: WorldFrame, arranging: boolean, reduced: boolean) {
+  update(dt: number, feet: Vec3, frame: WorldFrame, arranging: boolean, reduced: boolean, pixels=1) {
     const cameraObstacles = this.area.camera
     const aspect = this.camera.aspect
     const portrait = clamp(1.03 - aspect, 0, .67)
@@ -103,16 +150,26 @@ export class ChaseCamera {
     } else if (this.reveal < .02) this.spread = 0
     this.reveal = T.MathUtils.lerp(this.reveal, wide ? clamp(count / 85, .63, 1) : 0, step)
     const show = this.reveal
-    const aimed=this.shoulderView && !this.framing && !this.area.indoors
-    const shoulder = aimed ? Math.min(1.86,this.distance*.34)*(1-show) :
+    const aimed=this.shoulderView && !this.area.indoors
+    // Portrait pulls the boom back, putting the staff over the ice. Move
+    // the eye sideways and keep the shared focus plane on the channel.
+    const apron=aimed ? this.apronFit*(1-show):0
+    const extra=this.commons ? portrait*Math.min(2.4,this.distance*.45)*(1-apron*.44) : 0
+    const shoulder = aimed ? (Math.min(1.86,this.distance*.34)+extra)*(1-show) :
       Math.max(0, .65 - portrait * 1.42) * clamp((this.distance - 3.5) / 3.5, 0, 1)
     const local = new T.Vector3(feet.x + c * shoulder,
       feet.y + clamp(1.1 + this.distance * .136, 1.53, 2.21), feet.z - s * shoulder)
     const anchor = new T.Vector3(feet.x, feet.y + 1.63, feet.z)
     const pivot = local.clone().lerp(this.centre, show * .86)
     pivot.y -= show * (2.02 - 2.93 * portrait)
-    if (sight(position(anchor), position(pivot), .1, cameraObstacles) < 1) pivot.copy(anchor)
-    const base = this.distance * (1 + portrait * 1.18 + Math.max(0, .46 - aspect) * 3)
+    if (!this.commons && sight(position(anchor), position(pivot), .1, cameraObstacles) < 1) pivot.copy(anchor)
+    // The test tank is only 64 cm across. In portrait, keep the working
+    // surface away from the left screen edge and the witch to its right.
+    // On a narrow phone keep both the wheel and the bathhouse load in
+    // the same shot. The raycaster and all anchors share this projection.
+    // Trade some boom length for field of view to keep the lamp behind
+    // the traveller clear of the foreground on tall screens.
+    const base = this.distance * (1 + portrait * (this.testStand ? .14 : 1.18) + Math.max(0, .46 - aspect) * 3 - .19*apron)
     const halfFov = Math.tan(this.camera.fov * Math.PI / 360) * aspect
     const fit = Math.min(52, (this.spread * 1.09 + .3) / halfFov)
     const wanted = T.MathUtils.lerp(base, Math.max(base, 18.2 + portrait * 22, fit), show)
@@ -129,6 +186,17 @@ export class ChaseCamera {
       return Math.min(sight(position(anchor), to, .17, cameraObstacles), sight(position(pivot), to, .17, cameraObstacles))
     }
     let ratio = clearance(arm)
+    if(this.commons) {
+      // Never collapse the boom through the hat. A low passage draws the
+      // shoulder in and lifts the eye, with no change to the walk bearing.
+      // Probe the *requested* boom to avoid hunting as the view opens.
+      const danger=(ratio<1?1-T.MathUtils.smoothstep(ratio*wanted,1.7,9):0)*(1-show)
+      this.shelter=this.fresh?danger:T.MathUtils.lerp(this.shelter,danger,1-Math.exp(-dt*6.4))
+      pivot.lerp(anchor,this.shelter*.84)
+      pivot.y-=this.shelter*.37
+      arm=offset(T.MathUtils.lerp(p,Math.max(.71,p),this.shelter))
+      ratio=1
+    }
     // Near a wall, lift the boom a little and then shorten it. Expansion is
     // damped, contraction immediate, so roofs cannot pass through the lens.
     if (ratio < .46) {
@@ -136,16 +204,16 @@ export class ChaseCamera {
       const lifted = clearance(tall)
       if (lifted > ratio && lifted * wanted > 2.7) { ratio = lifted; arm = tall }
     }
-    const safe = Math.max(.48, wanted * ratio - (ratio < 1 ? .19 : 0))
+    const safe = Math.max(this.commons?4.1:.48, wanted * ratio - (ratio < 1 ? .19 : 0))
     this.arm = this.fresh ? safe : Math.min(safe, T.MathUtils.lerp(this.arm, safe, step))
     const eye = pivot.clone().addScaledVector(arm, this.arm)
     const line = sight(position(anchor), position(eye), .11, cameraObstacles)
-    if (line < 1) eye.lerpVectors(anchor, eye, Math.max(.015, line - .022))
+    if (!this.commons && line < 1) eye.lerpVectors(anchor, eye, Math.max(.015, line - .022))
     eye.y = Math.max(this.area.height(eye.x, eye.z) + .35, eye.y)
     // Model details such as hanging silks can sit outside the walking
     // colliders. Pull the lens in before those faces reach the near plane.
     let visibleArm = this.arm
-    if (this.scenery && this.arm>.75) {
+    if (!this.commons && this.scenery && this.arm>.75) {
       const limit=this.scenery.fraction(anchor,eye)
       const length=anchor.distanceTo(eye)
       const available=limit<1 ? Math.max(0,limit-.16/Math.max(.16,length)) : 1
@@ -168,22 +236,22 @@ export class ChaseCamera {
       pivot.copy(eye).add(direction)
     }
     this.closeView = eye.distanceTo(anchor) < (this.closeView ? 1.4 : 1.2)
-    if(!this.framing) {
-      // Off-axis framing leaves the centre of the channel free of the
-      // staff. Collapse the offset with the actual boom at a wall.
-      const lateral=(pivot.x-feet.x)*c-(pivot.z-feet.z)*s
-      const shift=aimed && !this.closeView ? clamp(lateral*(1-show)*(1-close)/
-        (2*halfFov*(visibleArm+5.4)),0,.24):0
-      if(shift) this.camera.setViewOffset(aspect,1,-aspect*shift,0,aspect,1)
-      else if(this.camera.view?.enabled) this.camera.clearViewOffset()
-    }
+    // The inspector adds an optical offset without changing the viewpoint.
+    const lateral=(pivot.x-feet.x)*c-(pivot.z-feet.z)*s
+    this.shoulderShift=this.testStand ? .15*T.MathUtils.smoothstep(portrait,0,.56)*(1-close) :
+      aimed && !this.closeView ? clamp(lateral*(1-show)*(1-close)/
+        (2*halfFov*(visibleArm+5.4)),0,extra ? .48 : .24):0
+    this.shoulderShift-=.11*apron*(1-this.shelter)
+    this.applyLens()
     this.camera.position.copy(eye)
     this.camera.lookAt(pivot)
     this.camera.updateMatrixWorld()
+    this.cutaway.update(this.camera,this.commons?feet:undefined,pixels,this.shelter)
   }
 
   pick(x: number, y: number, feet: Vec3, frame: WorldFrame, marks: readonly Landmark[], ground: boolean, reach = REACH): Aim {
     this.ray.setFromCamera(new T.Vector2(x, y), this.camera)
+    this.cutaway.trim(this.ray.ray,{x,y},this.area)
     const ray = this.ray.ray, eye = position(ray.origin)
     if (!ground) {
       // Door and window apertures are interactive even when swung open.

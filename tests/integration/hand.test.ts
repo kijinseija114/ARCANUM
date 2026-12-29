@@ -4,11 +4,14 @@ import {assemble} from '../../src/app/program'
 import {compile} from '../../src/compiler'
 import {vec3,type Vec3} from '../../src/contracts'
 import {ChaseCamera} from '../../src/field/camera'
+import {commonsSites} from '../../src/field/commons'
 import {spawnTraveller,walk,still} from '../../src/field/motion'
 import {exposureAt} from '../../src/field/exposure'
 import {contactAt,handlePoint,selectContact,type Contact} from '../../src/field/contact'
 import {Expedition} from '../../src/field/expedition'
 import {chapters,fieldOptions,freeIndex} from '../../src/field/journey'
+import {millRun,shelf} from '../../src/field/millRun'
+import {nearControl} from '../../src/field/hand'
 import {canLink,packTouch,shove,skimStrength,sweptCells,type Art,type TouchBook} from '../../src/field/touchSpells'
 import {createFieldWorld} from '../../src/world'
 
@@ -19,8 +22,8 @@ beforeAll(async()=>{
 })
 afterEach(()=>g?.dispose())
 function step(n:number) {for(let i=0;i<n;i++)g.step()}
-async function start() {
-  const world=await createFieldWorld(fieldOptions(chapters[freeIndex]))
+async function start(options=fieldOptions(chapters[freeIndex])) {
+  const world=await createFieldWorld(options)
   g=new Expedition(world,freeIndex,[...book.values()],{pose:()=>tip,release(){},tick(){},reset(){}})
   step(50)
 }
@@ -61,6 +64,77 @@ it('从相机射线选自由水、薄冰、浮油、真实闸轮与铰链，开�
   hit(box,'heat',1)
   expect(g.spent).toBe(spent)
   expect(contactAt(g.frame,box)!.burning).toBe(false)
+})
+
+it('近身优先眼前的实物，远离器械、门窗破损时不接管操作',async()=>{
+  await start()
+  expect(nearControl(g.frame,g.actor.position,0)).toBeUndefined()
+  expect(nearControl(g.frame,vec3(0,0,2.5),0)).toEqual({kind:'berth',id:shelf.channel})
+  expect(nearControl(g.frame,vec3(0,0,2.5),Math.PI)).toBeUndefined()
+  const gate=contactAt(g.frame,{kind:'gate',id:3})!
+  expect(nearControl(g.frame,gate.mark,0)).toEqual(gate.ref)
+  const door=g.frame.panels!.find(p=>p.part==='door')!
+  const at=handlePoint(door)
+  expect(nearControl({...g.frame,panels:[door]},at,0)).toEqual({kind:'panel',id:0})
+  expect(nearControl({...g.frame,panels:[{...door,broken:true}]},at,0)).toBeUndefined()
+})
+
+it.each([false,true])('岸灯跟随实物浮标，不检查施法顺序，先化冰 %s',async thaw=>{
+  await start()
+  const run=()=>millRun(g.frame)!
+  const original=run()
+  expect(original.rime).toBeCloseTo(1,3)
+  expect(original.arrived).toBe(false)
+  const ice=cell(shelf.column,shelf.row)
+  const berth=contactAt(g.frame,{kind:'berth',id:shelf.channel})!
+  expect(g.touch(book,{ref:berth.ref,art:'heat',strength:1,path:[]})).toBe(false)
+  expect(g.spent).toBe(0)
+  if(thaw) {
+    hit(ice,'heat')
+    expect(run().rime).toBe(0)
+    expect(run().afloat).toBe(true)
+    expect(run().arrived).toBe(false)
+    expect(contactAt(g.frame,ice)?.surface).toBe('water')
+  }
+  const {x,z}=run().box.position
+  const box=refBody(x,z),from=contactAt(g.frame,box)!
+  const cost=g.spent
+  const to=berth.point
+  hit(box,'push',skimStrength(from,to,.5),[],undefined,vec3(to.x-x,0,to.z-z))
+  step(66)
+  expect(g.spent-cost).toBeLessThan(10)
+  expect(run().arrived).toBe(true)
+  expect(run().box.handle).toEqual(original.box.handle)
+  expect(g.waterEntry).toBeUndefined()
+  expect(run().distance).toBeLessThan(original.distance)
+  expect(run().rime).toBe(0)
+  expect(g.frame.basins![shelf.channel].cells.some(c=>c.oilBurning)).toBe(false)
+  // Pulling the same object away extinguishes the lamp. No latched win.
+  hit(box,'push',.6,[],undefined,vec3(-1,0,0))
+  step(38)
+  expect(run().arrived).toBe(false)
+})
+
+it('走近时体重能压裂托冰，脚入水后箱子仍能借风靠岸',async()=>{
+  await start()
+  const run=()=>millRun(g.frame)!
+  expect(run().rime).toBeGreaterThan(0)
+  expect(g.waterEntry).toBeUndefined()
+  for(let i=0;i<73;i++)g.step({right:0,forward:1,run:false})
+  const entry=g.waterEntry!
+  expect(entry.point.y).toBeCloseTo(g.frame.basins![shelf.channel].meanLevel,2)
+  expect(g.frame.basins![shelf.channel].iceBreaks).toBeGreaterThan(0)
+  step(40)
+  expect(g.waterEntry).toBe(entry)
+  expect(g.spent).toBe(0)
+  expect(run().rime).toBe(0)
+  expect(run().afloat).toBe(true)
+  const {x,z}=run().box.position,box=refBody(x,z)
+  const to=contactAt(g.frame,{kind:'berth',id:shelf.channel})!.point
+  hit(box,'push',skimStrength(contactAt(g.frame,box)!,to,.5),[],undefined,vec3(to.x-x,0,to.z-z))
+  step(96)
+  expect(run().arrived).toBe(true)
+  expect(g.spent).toBe(4)
 })
 
 it('横划水面时跨帧补齐命中列，法力按路径分摊，远处的水不变相',async()=>{
@@ -236,6 +310,39 @@ it.each([false,true])('双端导热不生产热量，推移作用于选中的实
   const x=contactAt(g.frame,stone)!.point.x
   hit(stone,'push',.6,[],undefined,vec3(1,0,0))
   expect(contactAt(g.frame,stone)!.point.x).toBeGreaterThan(x+.24)
+})
+
+it('炉石在晴天风中自然冷却四十秒，仍是同一块完整的热石',async()=>{
+  const {x,z}=commonsSites.hearth
+  const props=fieldOptions(chapters[freeIndex]).props.filter(b=>b.shape==='Stone' && b.position.x===x && b.position.z===z)
+  await start({props,obstacles:[]})
+  const ref=refBody(x,z)
+  const temperature=contactAt(g.frame,ref)!.temperature!
+  g.world.setWind?.(vec3(.55,0,.18))
+  step(2400)
+  const stone=contactAt(g.frame,ref)!
+  expect(stone.prop?.fragment).toBe(false)
+  expect(stone.prop?.integrity).toBe(1)
+  expect(stone.temperature).toBeLessThan(temperature)
+  expect(stone.temperature).toBeGreaterThan(300)
+  expect(g.spent).toBe(0)
+})
+
+it('法力耗尽时预览与松手判定一致，恢复后同一落点重新可用',async()=>{
+  await start()
+  const ref=cell(15,1)
+  hit(ref,'cold',1)
+  hit(ref,'cold',1)
+  const spent=g.spent
+  const next={ref,art:'cold' as const,strength:0,path:[]}
+  expect(g.available).toBe(0)
+  expect(g.touchUnderfunded(book,next)).toBe(true)
+  expect(g.touch(book,next)).toBe(false)
+  expect(g.spent).toBe(spent)
+  step(145)
+  expect(g.touchUnderfunded(book,next)).toBe(false)
+  hit(ref,'cold')
+  expect(g.spent).toBeGreaterThan(spent)
 })
 
 it('御风能把热石送过渠沿点燃油膜，预览不移动物体，不扣法力也不凭空添热',async()=>{

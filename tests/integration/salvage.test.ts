@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { assemble } from '../../src/app/program'
 import { compile } from '../../src/compiler'
 import { vec3, type SceneBody } from '../../src/contracts'
-import { Expedition, type Presentation } from '../../src/field/expedition'
+import { aimProp, Expedition, type Presentation } from '../../src/field/expedition'
 import { packBook, packSalvage } from '../../src/field/grimoire'
 import { chapters, fieldOptions, freeIndex } from '../../src/field/journey'
 import { Salvage } from '../../src/field/objectives/salvage'
@@ -48,6 +48,26 @@ describe('广场抢运', () => {
       expect(progress().mana).toBeGreaterThan(0)
       expect(game.frame.bodies.every(b => b.role === 'test')).toBe(true)
     } finally { game.dispose() }
+  })
+
+  // The brake samples every six ticks. Each offset is a normal release,
+  // including the one that used to leave a corner outside the ring.
+  it.each([48, 49, 50, 51, 52, 53])('多云逆风下布阵后第 %i 步牵引，左右木箱作首件都能入库', async delay => {
+    const book = await packSalvage(client, await packBook(client, { name: 'Empty', source: '', prefer: false }))
+    for (const side of [-1, 1]) {
+      const world = await field()
+      world.setWind?.(vec3(-.35, 0, -1.08))
+      const game = new Expedition(world, index, book, view)
+      try {
+        for (let i = 0; i < 10; i++) game.step()
+        expect(game.cast(true, game.autoAim(0, true))).toBe(true)
+        for (let i = 0; i < delay; i++) game.step()
+        const crate = game.frame.bodies.find(b => b.shape === 'Cube' && b.position.x * side > 0)!
+        expect(game.cast(false, aimProp(crate))).toBe(true)
+        for (let i = 0; i < 100; i++) game.step()
+        expect(game.journey.read(game.frame).salvage).toMatchObject({ count: 1, kg: 1 })
+      } finally { game.dispose() }
+    }
   })
 
   it('scores each original cargo once after 30 consecutive safe ticks, including tick 3600', async () => {

@@ -1,9 +1,11 @@
+import {coverKey} from '../../contracts/outdoors'
 import { tint, type Masonry, type Point } from '../village/geometry'
 import { dice, tau } from '../village/paint'
 import { groundHeight } from './height'
 import type { RegionModel } from './types'
-import { band, boulder, cap, ring, site, tuft, type Palette } from './wildKit'
+import { band, boulder, cap, ring, scrubBeds, site, tuft, type Palette } from './wildKit'
 
+import {living,tree} from './living'
 const soil = (x: number, z: number) => groundHeight('snow', x, z)
 const drift: Palette = [0x96badc, 0xc0dcf3, 0xf2fbff]
 const granite: Palette = [0x354361, 0x617ba0, 0xe1f3ff]
@@ -88,12 +90,14 @@ function glacier(m: Masonry) {
 }
 
 function pine(m: Masonry, x: number, z: number, h: number, seed: number, far = false) {
+  if(!far)m.bind('pine'+seed)
   const rand = dice(seed * 3567)
   m.frame(x, soil(x, z), z, rand() * tau)
   const layers = far ? 3 : m.low ? 4 : 5
   const n = far ? 6 : m.low ? 12 : 18
   const night = seed % 2 ? 0x18395a : 0x183f52
   m.beam([0, -.5, 0], [0, h * .81, 0], h * .056, h * .012, 0x46354b, 6, 0x766277)
+  if(!far)m.bind('pine'+seed+'-leaves')
   const width = h * (.141 + rand() * .078)
   for (let layer = 0; layer < layers; layer++) {
     const p = layer / (layers - 1), y = (.235 + p * .54) * h, r = width * (1.1 - p * .64)
@@ -130,6 +134,7 @@ function pine(m: Masonry, x: number, z: number, h: number, seed: number, far = f
       }
     }
   }
+  m.bind()
   if (!far) boulder(m, [0, 0, 0], [.12 * h, .077 * h, .11 * h], drift, seed)
 }
 
@@ -182,6 +187,24 @@ function foothills(m: Masonry) {
   }
 }
 
+function winterRoots(){
+  const rand=dice(1793)
+  const spots:{x:number;z:number;h:number;brush:boolean;i:number}[]=[]
+  const lumps:{x:number;z:number;r:number;i:number}[]=[]
+  for(let i=0;i<267;i++){
+    const x=rand()*49-24.5,z=rand()*49-24.5
+    if(Math.min(Math.abs(x),Math.abs(z))<3.42||Math.hypot(x,z)<6)continue
+    lumps.push({x,z,r:.31+.74*rand(),i})
+    for(let j=0;j<5;j++){
+      const u=x+rand()*1.86-.93,v=z+rand()*1.24-.62
+      const brush=j===0&&i%2===0
+      if(Math.min(Math.abs(u),Math.abs(v))<2.94)continue
+      spots.push({x:u,z:v,h:.18+.37*rand()+(brush?.26:0),brush,i})
+    }
+  }
+  return {spots,lumps}
+}
+const winter=winterRoots()
 function undergrowth(m: Masonry) {
   m.frame()
   const rand = dice(1793)
@@ -191,28 +214,25 @@ function undergrowth(m: Masonry) {
     ice(m, size, size * .48, size * .4, Math.round(x * 173))
   }
   m.frame()
-  for (let i = 0; i < (m.low ? 187 : 335); i++) {
-    const x = rand() * 49 - 24.5, z = rand() * 49 - 24.5
-    if (Math.min(Math.abs(x), Math.abs(z)) < 3.42 || Math.hypot(x, z) < 6) continue
-    const y = soil(x, z), r = .31 + .74 * rand()
-    boulder(m, [x, y - .09, z], [r, .36 * r, .67 * r], i % 6 ? drift : granite, i)
-    for (let j = 0; j < 5; j++) {
-      const u = x + rand() * 1.86 - .93, v = z + rand() * 1.24 - .62
-      const h = .18 + .37 * rand(), root = soil(u, v)
-      if (j || i % 2) {
-        tuft(m, rand, [u, root, v], h, i % 3 ? 0x56618b : 0x655372,
-          i % 3 ? 0x92d5ea : 0xf4c494, m.low ? 5 : 8, -.25)
-      } else {
-        // A few winterberries for a warm counterpoint to blue ice.
-        for (let k = 0; k < 4; k++) {
-          const t = k * 2.4 + i
-          const a = u + Math.cos(t) * .29, b = root + h + .32 * rand(), c = v + Math.sin(t) * .29
-          m.beam([u, root - .06, v], [a, b, c], .033, .016, 0x503147, 3, 0x8e5b5e)
-          boulder(m, [a, b, c], [.084, .093, .084], [0xad2455, 0xff4248, 0xff9b70], i + k, 4)
-        }
+  for(const {x,z,r,i} of winter.lumps){
+    const y=soil(x,z)
+    boulder(m,[x,y-.09,z],[r,.36*r,.67*r],i%6?drift:granite,i)
+  }
+  for(const {x:u,z:v,h:height,brush,i} of winter.spots){
+    const h=height-(brush?.26:0),root=soil(u,v)
+    m.bind(coverKey(u,v))
+    if(!brush){
+      tuft(m,rand,[u,root,v],h,i%3?0x56618b:0x655372,i%3?0x92d5ea:0xf4c494,m.low?5:8,-.25)
+    }else{
+      for(let k=0;k<4;k++){
+        const t=k*2.4+i
+        const a=u+Math.cos(t)*.29,b=root+h+.32*rand(),c=v+Math.sin(t)*.29
+        m.beam([u,root-.06,v],[a,b,c],.033,.016,0x503147,3,0x8e5b5e)
+        boulder(m,[a,b,c],[.084,.093,.084],[0xad2455,0xff4248,0xff9b70],i+k,4)
       }
     }
   }
+  m.bind()
 }
 
 export const snow: RegionModel = {
@@ -222,7 +242,8 @@ export const snow: RegionModel = {
     autumn: { clear: 36, cloudy: 20, rain: 0, fog: 13, snow: 31 },
     winter: { clear: 21, cloudy: 16, rain: 0, fog: 8, snow: 55 },
   },
-  obstacles: [...crags, ...pines.map(([x, z, h]) => site(x, z, h * .084, h * .084, h))],
+  outdoors:{radius:23,beds:scrubBeds(winter.spots,.21),members:pines.flatMap(([x,z,h],i)=>tree('pine'+(i+56),x,z,h,soil(x,z),h*.067,.151,.375))},
+  obstacles: [...crags, ...pines.map(([x, z, h]) => living(site(x, z, h * .084, h * .084, h)))],
   build(m) {
     foothills(m)
     glacier(m)

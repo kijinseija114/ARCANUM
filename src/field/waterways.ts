@@ -2,6 +2,7 @@ import {vec3} from '../contracts'
 import type {BasinSpec,FieldOptions} from '../world'
 import type {RegionId} from './atlas/routes'
 import {groundHeight} from './regions/height'
+import {shelf} from './millRun'
 import {farmWell,fonts,waters} from './regions/shore'
 import {pools,reaches} from './regions/imperial/streets'
 
@@ -13,6 +14,12 @@ export const villageCanal:BasinSpec[]=[
     iceM:Array.from({length:198},(_,i)=>{
       const x=i%18,z=Math.floor(i/18)
       const edge=8.6+1.6*Math.sin(z*.91)+.9*Math.cos(z*1.7)-x
+      // A bonded lip by the near bank, with one thin, loaded end.
+      if(z>=shelf.row-1) {
+        if(x===shelf.column && z===shelf.row) return shelf.thickness
+        if(x>=shelf.column) return 0
+        return .024
+      }
       return edge<0?0:Math.min(.024,.0021+.0025*edge)
     }),
     oil:[{x:.7,z:.65,kg:.105},{x:.9,z:.65,kg:.094},{x:.9,z:.85,kg:.074},
@@ -70,7 +77,7 @@ export function districtWater(id?:RegionId):Course|undefined {
   }
   if(id==='farm') return {
     basins:[
-      {center:vec3(3.56,0,-2.7),bank:'stone',nx:7,nz:26,dx:.22,depthM:.089,rimM:.135,temperatureC:6},
+      {center:vec3(3.56,0,-2.7),bank:'stone',nx:7,nz:26,dx:.22,bankCells:6,depthM:.089,rimM:.135,temperatureC:6},
       {center:vec3(3.56,.34,-6.37),bank:'stone',nx:7,nz:5,dx:.22,depthM:.32,rimM:.385,temperatureC:12,
         pipe:{target:0,opening:.28,diameterM:.054,lengthM:4.8}},
       {center:vec3(farmWell.x,0,farmWell.z),bank:'garden',nx:18,nz:18,dx:.09,depthM:.878,
@@ -94,7 +101,13 @@ export function districtWater(id?:RegionId):Course|undefined {
   if(id==='meadow') return {
     basins:[natural(id,4)],
     props:[{role:'test',shape:'Cube',size:.14,massKg:.85,position:drop(id,4,.38,.14)},
-      {role:'test',shape:'Stone',size:.21,massKg:5,position:drop(id,2.97,2.49,.21)}],
+      {role:'test',shape:'Stone',size:.21,massKg:5,position:drop(id,2.97,2.49,.21)},
+      // Loose crates in the dry spillway have the same mass and drag
+      // whether moved by hand, by wind or by an arriving flood.
+      ...[[-10.7,20.7,1.9],[-11.8,21.2,1.2],[-10.9,17.9,3.1]].map(([x,z,massKg])=>({
+        role:'test' as const,shape:'Cube' as const,packing:'slats' as const,size:.145,massKg,
+        position:vec3(x,groundHeight(id,x,z)+.156,z),
+      }))],
   }
   if(id==='desert') return {
     basins:[natural(id,26)],

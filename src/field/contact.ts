@@ -1,8 +1,11 @@
 import * as T from 'three'
-import {vec3,type BasinFrame,type ColumnFrame,type PanelFrame,type SceneBody,type Vec3,type VesselFrame,type WorldFrame} from '../contracts'
+import {openDepth,openMid,clearsTerrain,exposedOil,occupiedOil,vec3,type BasinFrame,type PanelFrame,type SceneBody,type Vec3,type VesselFrame,type WorldFrame} from '../contracts'
 import {millSeat} from './watermill'
+import {lamp,landing,parcelBody,shelf,windlass} from './millRun'
+import type {Cutaway} from './cutaway'
 import {lanternDistance} from './lantern'
 import {panelPose} from '../rendering/building'
+import {trayBasin} from '../rendering/basins'
 import {cutHeight} from '../rendering/vessels'
 import {horizontal,sight,type Terrain} from './motion'
 
@@ -11,11 +14,15 @@ import {horizontal,sight,type Terrain} from './motion'
 // loose parcels and bodies are Lagrangian and can leave the scene.
 export type Contact =
   | {kind:'body'; id:number; generation:number}
-  | {kind:'panel'|'vent'|'gate'|'pool'|'film'; id:number}
+  | {kind:'cover'; id:number}
+  | {kind:'member'; id:number; local:Vec3}
+  | {kind:'ground'|'draft'; id:number; point:Vec3}
+  | {kind:'runoff'; id:number; x:number; z:number}
+  | {kind:'panel'|'front'|'vent'|'gate'|'pool'|'film'|'berth'; id:number}
   | {kind:'basin'; id:number; cell:number}
   | {kind:'vessel'; id:number; cell:number; layer:'water'|'oil'|'gas'}
   | {kind:'water'; id:number; generation:number; parcel:number}
-export type Surface='body'|'water'|'ice'|'oil'|'gas'|'door'|'window'|'latch'|'wall'|'gate'|'vent'
+export type Surface='air'|'cover'|'member'|'ground'|'body'|'water'|'ice'|'oil'|'gas'|'door'|'window'|'latch'|'wall'|'gate'|'vent'|'berth'
 export interface Hit {
   ref:Contact
   surface:Surface
@@ -26,34 +33,83 @@ export interface Hit {
   temperature?:number
   burning?:boolean
   opened?:boolean
+  port?:Vec3
+  detached?:boolean
+  bank?:boolean
+  soil?:boolean
 }
 
 const xyz=(p:T.Vector3)=>vec3(p.x,p.y,p.z)
 const up=new T.Vector3(0,1,0)
 const actual=(b:SceneBody)=>b.castId===undefined && b.role!=='summoned' && !b.flowing && b.material!=='Field' && b.material!=='Plasma'
 export const isLatch=(p:PanelFrame)=>p.part==='window' && p.half.y<Math.min(p.half.x,p.half.z)
-export function handlePoint(p:PanelFrame) {
+export function handlePoint(p:PanelFrame,basins?:readonly BasinFrame[]) {
   const c=p.center
+  const tray=trayBasin(p,basins)
+  if(tray) return vec3(c.x+tray.dx*tray.nx*.5+.052,c.y+(p.open?.038:.135),c.z+.028)
   // A brass pin protrudes from small horizontal catches, including when
   // the support has slid away. Normal doors follow the renderer's hinge.
   if(isLatch(p)) return vec3(c.x+p.half.x+.061,c.y+.018,c.z+.047)
   return xyz(new T.Vector3().setFromMatrixPosition(panelPose(p)))
 }
 export const gatePoint=(b:BasinFrame)=>vec3(b.center.x,b.center.y+b.rimM+.07,b.center.z)
-const occupiedOil=(kg:number|undefined)=>(kg??0)>.00012
-// Match the optical transition of the thin-film shader. A few stray
-// microlitres must not make an otherwise clear river impossible to freeze.
-export const exposedOil=(c:ColumnFrame)=>occupiedOil(c.oilKg) &&
-  (c.oilBurning || c.oilM===undefined || c.oilM>=.000037)
+export {exposedOil}
 const atCell=(v:VesselFrame,i:number)=>xyz(new T.Vector3().copy(v.cells[i].center).applyQuaternion(v.rotation).add(v.center))
 
+function workable(frame:WorldFrame,p:Vec3){
+  const e=frame.outdoors?.earth
+  if(!e||Math.max(Math.abs(p.x),Math.abs(p.z))>=e.radius)return false
+  return !e.paved?.[Math.floor(p.x)+e.radius+2*e.radius*(Math.floor(p.z)+e.radius)]
+}
 export function contactAt(frame:WorldFrame,ref:Contact):Hit|undefined {
   const {id}=ref
   switch(ref.kind) {
+    case 'berth': {
+      const basin=frame.basins?.[id]
+      if(!basin) return
+      // Aim at the mouth of the berth. A body launched off ice retains
+      // enough speed after splashdown to coast the rest of the way.
+      const point=vec3(landing.x-.82,basin.meanLevel,landing.z-.22)
+      return {ref,surface:'berth',point,mark:lamp}
+    }
+    case 'cover': {
+      const f=frame.outdoors?.cover[id]
+      if(!f)return
+      const height=Math.max(.04,f.half.y*(1+f.fuelFraction)*f.exposed)
+      const base=f.center.y-f.half.y
+      return {ref,surface:'cover',point:vec3(f.center.x,base+height*.5,f.center.z),soil:workable(frame,f.center),
+        mark:vec3(f.center.x,base+height,f.center.z),
+        temperature:f.temperatureC,burning:f.watts>0}
+    }
+    case 'member': {
+      const f=frame.outdoors?.members[id]
+      if(!f||f.broken)return
+      const point=xyz(new T.Vector3().copy(ref.local).applyQuaternion(new T.Quaternion().copy(f.rotation)).add(f.center))
+      return {ref,surface:'member',point,mark:point,temperature:f.temperatureC,burning:f.watts>0,detached:f.detached}
+    }
+    case 'runoff': {
+      const f=frame.outdoors?.runoff.find(u=>u.x===ref.x&&u.z===ref.z)
+      if(!f||f.depthM<.0005)return
+      const point=vec3(f.x,f.ground+f.depthM,f.z)
+      return {ref,surface:'water',point,mark:point,temperature:f.temperatureC}
+    }
+    case 'draft': {
+      if(!frame.outdoors)return
+      return {ref,surface:'air',point:ref.point,mark:ref.point}
+    }
+    case 'ground': {
+      if(!frame.outdoors)return
+      return {ref,surface:'ground',point:ref.point,mark:ref.point,soil:workable(frame,ref.point)}
+    }
     case 'body': {
       const prop=frame.bodies.find(b=>b.handle.id===id && b.handle.generation===ref.generation)
       if(!prop || !actual(prop)) return
       return {ref,surface:'body',prop,point:prop.position,mark:prop.position,temperature:prop.temperatureC,burning:prop.burning}
+    }
+    case 'front': {
+      const p=frame.fronts?.[id]
+      if(!p)return
+      return {ref,surface:p.broken?'vent':p.part,point:p.center,mark:p.center,port:p.port,opened:p.open||p.broken}
     }
     case 'vent': {
       const p=frame.panels?.[id]
@@ -64,7 +120,8 @@ export function contactAt(frame:WorldFrame,ref:Contact):Hit|undefined {
       const p=frame.panels?.[id]
       if(!p || p.broken || p.hidden) return
       const surface=isLatch(p)?'latch':p.part==='roof'?'wall':p.part
-      return {ref,surface,point:p.center,mark:handlePoint(p),opened:p.open}
+      return {ref,surface,point:p.center,mark:handlePoint(p,frame.basins),opened:p.open,
+        bank:surface==='wall'&&p.half.y<=.09&&Math.min(p.half.z,p.half.x)<.03}
     }
     case 'gate': {
       const b=frame.basins?.[id]
@@ -121,22 +178,19 @@ export function contactAt(frame:WorldFrame,ref:Contact):Hit|undefined {
 // Check hills separately from boxes. The chase camera may see over a hill
 // that still hides the target from the wand. Ignore the endpoints themselves.
 export function clearGround(a:Vec3,b:Vec3,area:Terrain) {
-  const n=Math.ceil(horizontal(a,b)*6)
-  for(let i=1;i<n;i++) {
-    const k=i/n
-    if(a.y+(b.y-a.y)*k+.018 < area.height(a.x+(b.x-a.x)*k,a.z+(b.z-a.z)*k)) return false
-  }
-  return true
+  return clearsTerrain(a,b,(x,z)=>area.height(x,z))
 }
 
 export function selectContact(camera:T.PerspectiveCamera, ndc:{x:number;y:number}, frame:WorldFrame, area:Terrain,
-  feet:Vec3,reach:number, viewport=900, touch=false, wind=false):Hit|undefined {
+  feet:Vec3,reach:number, viewport=900, touch=false, wind=false, strokeBasin?:number, cutaway?:Cutaway):Hit|undefined {
   const cast=new T.Raycaster()
   cast.setFromCamera(new T.Vector2(ndc.x,ndc.y),camera)
+  cutaway?.trim(cast.ray,ndc,area)
   const ray=cast.ray,eye=xyz(ray.origin),far=ray.origin.distanceTo(feet)+reach+4
   const p=new T.Vector3(),q=new T.Quaternion(),local=new T.Ray(),box=new T.Box3(),sphere=new T.Sphere()
   const end=xyz(ray.at(far,p))
-  const limit=far*sight(eye,end,0,area.camera)
+  const boxes=frame.outdoors?.members.length?area.camera.filter(o=>!('living' in o&&o.living)):area.camera
+  const limit=far*sight(eye,end,0,boxes)
   const slope=2*Math.tan(camera.fov*Math.PI/360)*(touch?15:6)/Math.max(1,viewport)
   let best=Infinity, ref:Contact|undefined, mark:Vec3|undefined
   let aid:{ratio:number;distance:number;ref:Contact;mark:Vec3}|undefined
@@ -175,6 +229,29 @@ export function selectContact(camera:T.PerspectiveCamera, ndc:{x:number;y:number
     if((p.x-c.x)**2+(p.z-c.z)**2<=r*r) take(t,key,.003)
   }
   const center=new T.Vector3(),h=new T.Vector3(),rot=new T.Quaternion()
+  const land=frame.outdoors
+  if(land){
+    const relative=new T.Vector3()
+    land.members.forEach((f,id)=>{
+      if(f.broken)return
+      const distance=slab(center.copy(f.center),h.copy(f.half),rot.copy(f.rotation))
+      if(distance>=best||distance>limit+.006)return
+      relative.copy(ray.direction).multiplyScalar(distance+.002).add(ray.origin).sub(center).applyQuaternion(q)
+      take(distance,{kind:'member',id,local:xyz(relative)})
+    })
+    rot.identity()
+    if(wind)for(const c of land.runoff){
+      if(c.depthM<.025)continue
+      center.set(c.x,c.ground+c.depthM-.008,c.z)
+      h.set(.5,.012,.5)
+      take(slab(center,h,rot),{kind:'runoff',x:c.x,z:c.z,id:Math.floor(c.x)+128*Math.floor(c.z)})
+    }
+  }
+  if(wind)frame.fronts?.forEach((face,id)=>{
+    if(ray.distanceSqToPoint(center.copy(face.center))>face.half.x**2+face.half.y**2+.01)return
+    const d=slab(center,h.copy(face.half),rot.setFromAxisAngle(up,face.yaw))
+    take(d,{kind:'front',id})
+  })
   let aperture:number|undefined,windowDepth=Infinity
   frame.panels?.forEach((panel,id)=>{
     if(panel.hidden) return
@@ -186,13 +263,27 @@ export function selectContact(camera:T.PerspectiveCamera, ndc:{x:number;y:number
     if(panel.broken) return
     const key={kind:'panel',id} as const
     if(isLatch(panel)) {
-      ball(handlePoint(panel),.058,key,true,.022)
+      ball(handlePoint(panel,frame.basins),.064,key,true,.022)
       if(panel.open) return
     }
     panelPose(panel).decompose(center,rot,h)
     h.copy(panel.half)
+    if(wind&&panel.part==='wall'&&h.y<=.09&&Math.min(h.x,h.z)<.03){
+      const ditch=frame.basins?.some(b=>b.bankCells&&Math.abs(b.center.x-panel.center.x)<b.nx*b.dx*.5+.055&&
+        Math.abs(b.center.z-panel.center.z)<b.nz*b.dx*.5+.055)
+      const padding=ditch?(touch?.21:.147):(touch?.088:.055)
+      h.y+=ditch?.066:.023
+      if(h.x<h.z)h.x=padding
+      else h.z=padding
+    }
     take(slab(center,h,rot),key)
   })
+  if(frame.basins?.[shelf.channel] && frame.bodies.some(parcelBody)) {
+    const key={kind:'berth',id:shelf.channel} as const
+    ball(lamp,.214,key,true)
+    ball(windlass,.238,key,true)
+    take(slab(center.set(landing.x,.414,landing.z),h.set(.104,.32,.118),rot.identity()),key)
+  }
   for(const b of frame.bodies) {
     if(!actual(b)) continue
     const key={kind:'body',id:b.handle.id,generation:b.handle.generation} as const
@@ -205,6 +296,24 @@ export function selectContact(camera:T.PerspectiveCamera, ndc:{x:number;y:number
       local.direction.copy(ray.direction).applyQuaternion(q)
       take(lanternDistance(local,b.size),key)
     } else ball(b.position,b.size,key,true)
+  }
+  // A grass patch is a sparse stand of blades. Its metre-wide selector
+  // shouldn't swallow a visible crate. Resolve solid occluders first,
+  // then keep wheat, brush and neighbouring grass directly aimable.
+  if(land){
+    const throughGrass=ref?.kind==='body'
+    rot.identity()
+    land.cover.forEach((f,id)=>{
+      if(throughGrass&&f.kind==='grass')return
+      if(f.fuelKg<=0||f.exposed<.025)return
+      center.copy(f.center)
+      h.copy(f.half)
+      const loss=f.half.y*(1-f.exposed*(.2+.8*f.fuelFraction))
+      center.y-=loss
+      h.y-=loss
+      if(ray.distanceSqToPoint(center)>1.18)return
+      take(slab(center,h,rot),{kind:'cover',id})
+    })
   }
   frame.basins?.forEach((b,id)=>{
     if(b.pipe) {
@@ -289,8 +398,33 @@ export function selectContact(camera:T.PerspectiveCamera, ndc:{x:number;y:number
       frame.panels?.[ref.id]?.part==='wall')) take(windowDepth,{kind:'vent',id:aperture})
   // Expanding the touch radius of a catch must never hide a direct hit
   // on the vessel next to it, or select through a nearer solid.
-  if(aid && aid.distance<best && (!ref || ref.kind==='basin') && sight(eye,aid.mark,0,area.camera)>=.99999) {
+  // Once a water stroke is locked, an enlarged touch target beside the
+  // stroke cannot steal its endpoint. Direct hits can still form a link.
+  if(aid && aid.distance<best && (!ref || ref.kind==='basin' && ref.id!==strokeBasin) && sight(eye,aid.mark,0,area.camera)>=.99999) {
     ref=aid.ref;mark=aid.mark
+  }
+  // Only a clear line through visible smoke/steam can bind air. Never
+  // replace a solid, latch or wet surface already under the reticle.
+  if(land&&!ref)for(const c of land.air)for(const s of c.layers??[]){
+    const d=openDepth(s.band,c.waterM)
+    if(!d||!s.gasBurnW&&(s.smokeKg+.2*s.mistKg)/d<.00019)continue
+    const {x,z}=c,point=vec3(x,c.ground+openMid(s.band,c.waterM),z)
+    ball(point,.58,{kind:'draft',point,id:Math.floor(x)+128*Math.floor(z)+16384*s.band})
+  }
+  if(wind&&land&&!ref&&ray.direction.y<-.001){
+    // Only an otherwise empty sightline can address the open air above
+    // the terrain. A wall, valve or object keeps priority over this gesture.
+    for(let t=.18;t<=limit;t+=.18){
+      ray.at(t,p)
+      const floor=area.height(p.x,p.z)
+      if(p.y>floor+.04)continue
+      if(Math.max(Math.abs(p.x),Math.abs(p.z))<land.radius){
+        const point=vec3(p.x,floor+.12,p.z)
+        mark=point
+        ref={kind:'ground',point,id:Math.floor(p.x)+128*Math.floor(p.z)}
+      }
+      break
+    }
   }
   if(!ref || !mark) return
   const hit=contactAt(frame,ref)

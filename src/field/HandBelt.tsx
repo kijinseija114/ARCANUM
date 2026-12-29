@@ -24,10 +24,10 @@ export function HandBelt({info,choose}:{info:FieldState;choose:(a:Art)=>void}) {
   return <div className="v-hand" aria-label="直接施法" role="group" data-gesture={info.gesture}>
     {arts.map(a=><button key={a} onClick={()=>choose(a)} aria-label={artName[a]} aria-pressed={a===art}
       onPointerDown={e=>{if(e.pointerType==='touch' && !e.isPrimary){e.preventDefault();choose(a)}}}
-      title={artName[a]+' · 右键或 Z 切换'} style={{'--ink':artTint[a]} as CSSProperties}>
+      title={info.region==='village'?undefined:artName[a]+' · 右键或 Z 切换'} style={{'--ink':artTint[a]} as CSSProperties}>
       <i><Rune art={a}/></i><span>{artName[a]}</span>
     </button>)}
-    <kbd>Z</kbd>
+    {info.region!=='village' && <kbd>Z</kbd>}
     {!info.charging && !info.gesture && !info.notice && !info.door && hint &&
       <div className="v-dwell">{hint}</div>}
   </div>

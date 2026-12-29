@@ -44,6 +44,114 @@ test.beforeEach(async({page})=>{
 })
 test.afterEach(({page})=>{expect(issues.get(page)).toEqual([])})
 
+test('星栖村从小柴捆借炉石的热，御风从渠面扬水扑灭，过程不打开面板',async({page})=>{
+  const h=hud(page)
+  const across=async(x:number,y:number,u:number,v:number)=>{
+    await page.mouse.move(x,y)
+    await page.mouse.down()
+    await page.waitForTimeout(1060)
+    await expect(h).toHaveAttribute('data-locked','true')
+    await page.mouse.move(u,v,{steps:5})
+    await page.mouse.up()
+  }
+  await page.mouse.move(1034,396)
+  await expect(h).toHaveAttribute('data-surface','body')
+  await across(1034,396,915,395)
+  await expect.poll(()=>numberAt(page,'transfer'),{timeout:17000}).toBeGreaterThan(100000)
+  await expect(h).toHaveAttribute('data-fire','1')
+  await capture(page,'warm-kindling')
+  const moved=await numberAt(page,'transfer'),spent=await numberAt(page,'spent')
+  await button(page,'御风').click()
+  await page.mouse.move(811,424)
+  await expect(h).toHaveAttribute('data-surface','water')
+  await across(811,424,1034,396)
+  await expect.poll(()=>numberAt(page,'spent')).toBe(spent+25)
+  await expect(h).toHaveAttribute('data-fire','0',{timeout:17000})
+  await capture(page,'cooled-kindling')
+  expect(await numberAt(page,'transfer')).toBe(moved)
+  await expect(page.locator('.v-lab-panel,.monaco-editor,[role=dialog]')).toHaveCount(0)
+})
+
+test('点过炉石后余光只响应对端，重复、等待或换术都不借热',async({page})=>{
+  const h=hud(page)
+  const tap=async(x:number)=>{
+    await page.mouse.click(x,395,{delay:55})
+    await afterSteps(page,23)
+  }
+  await tap(915)
+  expect(await numberAt(page,'transfer')).toBe(0)
+  await tap(915)
+  expect(await numberAt(page,'spent')).toBe(8192)
+  expect(await numberAt(page,'transfer')).toBe(0)
+  await tap(1034)
+  await expect.poll(()=>numberAt(page,'transfer')).toBeGreaterThan(100000)
+  await expect(h).toHaveAttribute('data-fire','1')
+  await capture(page,'second-contact')
+  await page.keyboard.press('r')
+  await expect(h).toHaveAttribute('data-spent','0')
+  await tap(915)
+  await afterSteps(page,203)
+  await tap(1034)
+  expect(await numberAt(page,'transfer')).toBe(0)
+  expect(await numberAt(page,'spent')).toBe(8192)
+  await button(page,'凝霜').click()
+  await tap(915)
+  expect(await numberAt(page,'transfer')).toBe(0)
+  expect(await numberAt(page,'spent')).toBeGreaterThan(8192)
+  await expect(page.locator('.v-lab-panel,.monaco-editor,[role=dialog]')).toHaveCount(0)
+})
+
+test('清水新冰能在余光内接通炉石，同一位置轻触只融中心，长按让炉石骤冷',async({page})=>{
+  const h=hud(page)
+  for(const hold of [55,1110]){
+    if(hold>100){
+      await page.keyboard.press('r')
+      await expect(h).toHaveAttribute('data-spent','0')
+    }
+    await button(page,'凝霜').click()
+    const sheet=await numberAt(page,'ice')
+    await page.mouse.click(810,424,{delay:55})
+    await expect.poll(()=>numberAt(page,'ice')).toBeGreaterThan(sheet)
+    await afterSteps(page,12)
+    expect(await numberAt(page,'transfer')).toBe(0)
+    const frozen=await numberAt(page,'ice')
+    await page.mouse.click(915,395,{delay:hold})
+    await expect.poll(()=>numberAt(page,'transfer')).toBeGreaterThan(60000)
+    expect(await numberAt(page,'ice')).toBe(frozen-1)
+    if(hold>100)expect(await numberAt(page,'transfer')).toBeGreaterThan(800000)
+    else expect(await numberAt(page,'transfer')).toBeLessThan(100000)
+    await expect(h).toHaveAttribute('data-hand','cold')
+  }
+})
+
+test('同样选凝霜，碰过浮油后接通炉石才会引燃油膜，余光散去后单独冷却不会点火',async({page})=>{
+  const h=hud(page)
+  for(const linked of [true,false]){
+    if(!linked){
+      await page.keyboard.press('r')
+      await expect(h).toHaveAttribute('data-spent','0')
+    }
+    await button(page,'凝霜').click()
+    await page.mouse.click(801,450,{delay:540})
+    await expect.poll(()=>numberAt(page,'spent')).toBeGreaterThan(0)
+    await afterSteps(page,linked?12:210)
+    expect(await numberAt(page,'transfer')).toBe(0)
+    expect(await numberAt(page,'burned')).toBe(0)
+    const spent=await numberAt(page,'spent')
+    await page.mouse.click(915,395,{delay:820})
+    await expect.poll(()=>numberAt(page,'spent')).toBeGreaterThan(spent)
+    await afterSteps(page,25)
+    await expect(h).toHaveAttribute('data-hand','cold')
+    if(linked){
+      expect(await numberAt(page,'transfer')).toBeGreaterThan(4000)
+      await expect.poll(()=>numberAt(page,'burned')).toBeGreaterThan(0)
+    }else{
+      expect(await numberAt(page,'transfer')).toBe(0)
+      expect(await numberAt(page,'burned')).toBe(0)
+    }
+  }
+})
+
 test('不经菜单瞄准油面，取消与失焦不扣法力，隐藏界面也能引燃',async({page})=>{
   const h=hud(page)
   await page.mouse.move(802,449)
@@ -74,6 +182,129 @@ test('不经菜单瞄准油面，取消与失焦不扣法力，隐藏界面也�
   await expect(button(page,'1 星芒')).toHaveAttribute('aria-pressed','true')
   await button(page,'直接施法').click()
   await expect(h).toHaveAttribute('data-hand','push')
+})
+
+test('观察笔记保留当前手势，切换时取消旧落点，空放只留下散环',async({page})=>{
+  const h=hud(page)
+  await page.keyboard.press('z')
+  await page.mouse.move(802,449)
+  await page.mouse.down()
+  await expect(h).toHaveAttribute('data-locked','true')
+  await page.keyboard.press('v')
+  await page.mouse.up()
+  await expect(page.getByTestId('commons')).toBeVisible()
+  await expect(h).toHaveAttribute('data-hand','cold')
+  await expect(h).toHaveAttribute('data-locked','false')
+  await afterSteps(page,32)
+  expect(await numberAt(page,'spent')).toBe(0)
+  await page.mouse.click(802,449)
+  await expect.poll(()=>numberAt(page,'spent')).toBeGreaterThan(0)
+  await afterSteps(page,35)
+  expect(await numberAt(page,'fire')).toBe(0)
+  expect(await numberAt(page,'burned')).toBe(0)
+  await page.keyboard.press('z')
+  await expect(h).toHaveAttribute('data-hand','push')
+  await expect(page.getByTestId('commons')).toBeVisible()
+  await page.keyboard.press('v')
+  const spent=await numberAt(page,'spent')
+  await page.mouse.click(690,125)
+  await expect(h).toHaveAttribute('data-blocked','true')
+  await expect(h).toHaveAttribute('data-blocked','false')
+  expect(await numberAt(page,'spent')).toBe(spent)
+  await expect(page.locator('.v-dwell,.v-hint,.v-lab-panel')).toHaveCount(0)
+})
+
+test('系绳浮标可从冰上直接借风靠岸，灯位本身不扣法力',async({page})=>{
+  const h=hud(page)
+  await expect(h).toHaveAttribute('data-parcel','ice')
+  await page.mouse.click(886,420)
+  await expect(h).toHaveAttribute('data-surface','berth')
+  expect(await numberAt(page,'spent')).toBe(0)
+  await button(page,'御风').click()
+  await page.mouse.move(727,442)
+  await page.mouse.down()
+  await expect(h).toHaveAttribute('data-locked','true')
+  await page.mouse.move(886,420,{steps:4})
+  await expect(h).toHaveAttribute('data-surface','body')
+  await page.mouse.up()
+  await expect(h).toHaveAttribute('data-parcel','landed')
+  await afterSteps(page,148)
+  await expect(h).toHaveAttribute('data-parcel','landed')
+  expect(await numberAt(page,'spent')).toBe(4)
+  expect(await numberAt(page,'fire')).toBe(0)
+})
+
+async function toBank(page:Page) {
+  await page.keyboard.down('w')
+  try {
+    await page.waitForFunction(()=>Number(document.querySelector('[data-testid=village-hud]')?.getAttribute('data-z'))<2.72)
+  } finally {await page.keyboard.up('w')}
+  await afterSteps(page,16)
+}
+
+test('靠岸时 E 收绳，F 送回，再点击水面也不会误布近身法阵',async({page})=>{
+  const h=hud(page)
+  await toBank(page)
+  await page.keyboard.press('e')
+  await expect(h).toHaveAttribute('data-parcel','landed')
+  await afterSteps(page,95)
+  await capture(page,'moor')
+  expect(await numberAt(page,'spent')).toBe(4)
+  await page.mouse.click(681,650)
+  await afterSteps(page,40)
+  expect(await numberAt(page,'prepared')).toBe(0)
+  await expect(h).toHaveAttribute('data-hand','heat')
+  await expect(page.getByRole('meter',{name:'生命'})).toHaveAttribute('aria-valuenow','100')
+  await page.keyboard.press('f')
+  await expect(h).not.toHaveAttribute('data-parcel','landed')
+  await expect(h).toHaveAttribute('data-hand','heat')
+  await expect(page.locator('[role=dialog]')).toHaveCount(0)
+})
+
+test('岸边主动选术、预览留阵和已有留阵都优先于近身收绳',async({page})=>{
+  const h=hud(page)
+  await toBank(page)
+  await page.keyboard.press('1')
+  await page.keyboard.press('e')
+  await page.keyboard.press('f')
+  await expect(h).toHaveAttribute('data-prepared','1')
+  await page.keyboard.press('z')
+  await expect(h).toHaveAttribute('data-hand',/^(cold|heat|push)$/)
+  await page.keyboard.press('f')
+  await expect(h).toHaveAttribute('data-prepared','0')
+  await expect(h).not.toHaveAttribute('data-parcel','landed')
+})
+
+test('同一手势从广场带到冰渠，直接踩破和凝霜后通过显示不同结果',async({page})=>{
+  const h=hud(page)
+  const travel=async(title:string,id:string)=>{
+    await page.keyboard.press('j')
+    await page.getByTitle('进入'+title,{exact:true}).click()
+    await expect(h).toHaveAttribute('data-chapter',id,{timeout:25000})
+    await expect(h).toHaveAttribute('data-hand','cold')
+  }
+  const walk=async(outcome:string)=>{
+    await page.keyboard.down('w')
+    try {await expect(h).toHaveAttribute('data-trial',outcome,{timeout:20000})}
+    finally {await page.keyboard.up('w')}
+  }
+  await button(page,'凝霜').click()
+  await travel('踏冰渡渠','crossing')
+  await walk('cracked')
+  await expect(page.getByText('挑战完成')).toHaveCount(0)
+  await page.getByRole('button',{name:/冰面失稳落水/}).click()
+  await expect(h).toHaveAttribute('data-complete','false')
+  await expect(h).toHaveAttribute('data-hand','cold')
+  await expect(page.locator('.v-dwell,.v-hint')).toHaveCount(0)
+  await page.mouse.move(679,292)
+  await page.mouse.down()
+  await page.waitForTimeout(1080)
+  await page.mouse.move(679,256,{steps:5})
+  await page.mouse.up()
+  await expect(h).toHaveAttribute('data-spent','32768')
+  await afterSteps(page,30)
+  await walk('saved')
+  await travel('自由漫游','free')
 })
 
 test('用御风将炉石划向油面，蓄满时仍按落点控制力度，石头入水才起火',async({page})=>{
@@ -246,9 +477,86 @@ test('引燃壶中的油再开铜扣，油沿坡流出去，按住再划能抽�
 
 test.describe('单手触屏',()=>{
   test.use({hasTouch:true,viewport:{width:390,height:844},reducedMotion:'reduce'})
+  // The wide portrait lens includes the wood on the right bank.
+  // At this size the top of the reel and its ice line are 10 px apart.
+  test('系绳两端都能收放，轻触露出的绳环和转动绞盘不改变所选法术',async({page})=>{
+    const h=hud(page)
+    await button(page,'凝霜').tap()
+    await page.touchscreen.tap(159,414)
+    await expect(h).toHaveAttribute('data-parcel','landed')
+    await afterSteps(page,90)
+    expect(await numberAt(page,'spent')).toBe(4)
+    await capture(page,'moored-phone')
+    await page.touchscreen.tap(231,422)
+    await expect(h).not.toHaveAttribute('data-parcel','landed')
+    await expect(h).toHaveAttribute('data-hand','cold')
+    await afterSteps(page,60)
+    expect(await numberAt(page,'fire')).toBe(0)
+  })
+
+  test('从浮标快划只转视角，摇杆正常外推不会疾跑，远推后松开能复位',async({page})=>{
+    const h=hud(page),stick=page.locator('.v-joystick')
+    const touch=await page.context().newCDPSession(page)
+    const down=(x:number,y:number)=>touch.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y,id:1}]})
+    const move=(x:number,y:number)=>touch.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x,y,id:1}]})
+    const up=()=>touch.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]})
+    await down(159,419)
+    await move(235,432)
+    await up()
+    await afterSteps(page,22)
+    expect(await numberAt(page,'spent')).toBe(0)
+    await expect(h).toHaveAttribute('data-parcel','ice')
+    await expect(h).not.toHaveAttribute('data-charging','true')
+    const rect=(await stick.boundingBox())!
+    const x=rect.x+rect.width/2,y=rect.y+rect.height/2
+    await down(x,y)
+    await move(x+68,y)
+    await afterSteps(page,26)
+    await expect(stick).not.toHaveAttribute('data-running','')
+    expect(await numberAt(page,'speed')).toBeGreaterThan(1)
+    expect(await numberAt(page,'speed')).toBeLessThan(5)
+    await move(x+148,y)
+    await expect(stick).toHaveAttribute('data-running','')
+    await up()
+    await expect(stick).not.toHaveAttribute('data-running','')
+    await afterSteps(page,20)
+    expect(await numberAt(page,'speed')).toBeLessThan(.1)
+    await expect(page.getByRole('meter',{name:'生命'})).toHaveAttribute('aria-valuenow','100')
+    await touch.detach()
+  })
+
+  test('融掉浮标底下的冰后靠岸，划过试载槽不被铜扣吸走，分开点按再卸托',async({page})=>{
+    const h=hud(page)
+    const touch=await page.context().newCDPSession(page)
+    const stroke=async(x:number,y:number,toX:number,toY:number)=>{
+      await touch.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y,id:1}]})
+      await page.waitForTimeout(1090)
+      await expect(h).toHaveAttribute('data-locked','true')
+      await touch.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:toX,y:toY,id:1}]})
+      await touch.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]})
+    }
+    await page.touchscreen.tap(159,424)
+    await expect(h).toHaveAttribute('data-parcel','water')
+    await afterSteps(page,32)
+    await button(page,'御风').tap()
+    await stroke(159,419,234,404)
+    await expect(h).toHaveAttribute('data-parcel','landed')
+    await button(page,'凝霜').tap()
+    await page.keyboard.press('j')
+    await page.getByTitle('进入冰桥试载',{exact:true}).tap()
+    await expect(h).toHaveAttribute('data-chapter','bridge')
+    await expect(h).toHaveAttribute('data-hand','cold')
+    await afterSteps(page,12)
+    await stroke(55,309,115,309)
+    await expect.poll(()=>numberAt(page,'ice')).toBeGreaterThan(0)
+    await afterSteps(page,36)
+    await page.touchscreen.tap(127,285)
+    await expect(h).toHaveAttribute('data-trial','saved',{timeout:20000})
+    await touch.detach()
+  })
   test('从油纹拖向炉石也会传热，触控中断则在手指下直接取消',async({page})=>{
     const touch=await page.context().newCDPSession(page)
-    const oil={x:240,y:420,id:1},stone={x:307,y:387,id:1}
+    const oil={x:194,y:420,id:1},stone={x:255,y:394,id:1}
     const begin=async()=>{
       await touch.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[oil]})
       await expect(hud(page)).toHaveAttribute('data-surface','oil')
@@ -269,14 +577,14 @@ test.describe('单手触屏',()=>{
     await touch.detach()
   })
   test('触屏点燃和切换手势，不打开法术栏',async({page})=>{
-    await page.touchscreen.tap(244,422)
+    await page.touchscreen.tap(194,422)
     await expect.poll(()=>numberAt(page,'fire'),{timeout:25000}).toBeGreaterThan(0)
     await capture(page,'touch-fire')
     await afterSteps(page,26)
     await button(page,'凝霜').tap()
     await expect(hud(page)).toHaveAttribute('data-hand','cold')
     const ice=await numberAt(page,'ice')
-    await page.touchscreen.tap(227,405)
+    await page.touchscreen.tap(182,409)
     await expect.poll(()=>numberAt(page,'ice'),{timeout:23000}).toBeGreaterThan(ice)
     await expect(button(page,'1 星芒')).toHaveCount(0)
     await expect(page.getByRole('dialog')).toHaveCount(0)

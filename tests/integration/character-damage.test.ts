@@ -338,6 +338,12 @@ describe('角色与魔法接触', () => {
     expect(hero.health).toBe(100)
   })
 
+  it('倒下的建筑造成实物撞击，按防御减伤并与法术直击区分',()=>{
+    const hero=new Character(defaultLoadout)
+    expect(hero.impact(10,0,'debris')).toBeGreaterThan(0)
+    expect(hero.magicHit).toMatchObject({debris:true,direct:false,blast:false})
+  })
+
   it('致命一击的防御减免不含超出剩余生命的部分', () => {
     const hero = new Character(plate)
     expect(hero.hurtMagic(18, 180)).toBe(100)

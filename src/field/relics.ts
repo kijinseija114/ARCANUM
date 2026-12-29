@@ -4,7 +4,8 @@ import type { Landmark } from './journey'
 import { contour } from './regions/contour'
 import { flat, type Height } from './regions/height'
 import { lanternGlass } from './lantern'
-import { freightCrate, veinedStone, woodLoad } from './cargo'
+import { freightCrate, millFloat, veinedStone, woodLoad } from './cargo'
+import { parcelBody } from './millRun'
 import { halfHeight, villageSurface } from '../rendering/surface'
 
 export interface Preview {
@@ -137,7 +138,7 @@ export function createRelics(scene: T.Scene) {
   const pedestal = new T.MeshBasicMaterial({ vertexColors: true, side: T.DoubleSide })
   const brass = new T.MeshBasicMaterial({ color: 0xffd78f })
   const materials = new Set<T.Material>([pedestal, brass])
-  const packing={logs:woodLoad('logs',pedestal),slats:woodLoad('slats',pedestal),straw:woodLoad('straw',pedestal)}
+  const packing={logs:woodLoad('logs',pedestal),slats:woodLoad('slats',pedestal),straw:woodLoad('straw',pedestal),float:millFloat(pedestal)}
   function disc(map: T.Texture, radius: number, additive = true) {
     const mat = new T.MeshBasicMaterial({
       map, transparent: true, depthWrite: false, side: T.DoubleSide,
@@ -231,6 +232,7 @@ export function createRelics(scene: T.Scene) {
     glow.scale.setScalar(done ? 3.8 : 2.45)
   }
   return {
+    shine,
     update(frame: WorldFrame, objectives: readonly Landmark[], preview: Preview | undefined,
       aimed: number | undefined, time: number, height = flat) {
       let gems = 0, tests = 0
@@ -242,7 +244,8 @@ export function createRelics(scene: T.Scene) {
           const { body, shadow, surface } = props[tests++]
           body.visible = shadow.visible = true
           const wood = b.material === 'Wood' || (!b.material && b.shape === 'Cube')
-          body.geometry = b.shape === 'Stone' ? stone : wood ? b.packing?packing[b.packing]:cube : block
+          body.geometry = b.shape === 'Stone' ? stone : wood ?
+            parcelBody(b)?packing.float:b.packing?packing[b.packing]:cube : block
           body.material.side=b.packing?T.DoubleSide:T.FrontSide
           body.position.copy(b.position)
           body.quaternion.copy(b.rotation)
@@ -250,11 +253,10 @@ export function createRelics(scene: T.Scene) {
           const metal = b.material === 'Metal'
           const tint = b.material === 'Ice' ? 0x97e4ff : metal ? 0xadbacc : b.material === 'Glass' ? 0x99d4ed : 0xffffff
           body.material.color.setHex(cargo?.done ? 0x76ffed : tint)
-          if(wood)body.material.color.multiplyScalar(.6+.4*(b.airFraction??1))
           body.material.metalness = metal ? .68 : .04
           body.material.roughness = body.geometry === block ? .17 : .65
           body.material.emissive.setHex(cargo?.done ? 0x157856 : 0)
-          surface(b, frame.tick)
+          surface(b, frame.tick,frame.basins)
           body.scale.set(b.size * 2, halfHeight(b) * 2, b.size * 2)
           const floor=height(b.position.x,b.position.z)
           const lift=Math.max(0,b.position.y-floor-halfHeight(b))
@@ -282,8 +284,14 @@ export function createRelics(scene: T.Scene) {
       for (let i = 0; i < marks.length; i++) {
         const { ground, marker, arch } = marks[i]
         const m = objectives[i]
-        marker.visible = !!m?.primary
-        ground.visible = !!m && m.kind !== 'lantern' && m.kind !== 'cargo' && !m.done
+        const lit=m?.done && m.litRadius
+        // The stand and the far shore have their own inlay. Leave the
+        // world-space guide for targets without a physical counterpart.
+        marker.visible = !!m?.primary && !m.litRadius
+        ground.visible = !!lit || !!m && m.kind !== 'lantern' && m.kind !== 'cargo' && !m.done
+        ground.renderOrder = lit ? 10 : 0
+        // Adding light over white ice would wash the amber lines out.
+        ground.material.blending = lit && m.kind==='cargo' ? T.NormalBlending : T.AdditiveBlending
         arch.visible = !!m && m.kind === 'gate' && !m.done
         if (!m) continue
         const { x, y, z } = m.position
@@ -298,11 +306,13 @@ export function createRelics(scene: T.Scene) {
           const { center, half } = chamber
           marker.position.set(center.x - half.x, center.y + half.y + .31 + .04 * pulse, center.z)
         } else marker.position.set(x, y + (m.kind === 'lantern' ? 1.13 : m.kind === 'gate' ? 3.95 : 1.14) + .065 * pulse, z)
-        ground.position.set(x, .029, z)
-        ground.rotation.z = time * .17
-        ground.scale.setScalar(m.kind === 'altar' ? 2.92 : 1.91)
-        ground.material.color.setHex(m.mode === 'staff' ? 0x4fceff : 0xffbd4f)
-        ground.material.opacity = m.primary ? .82 + .13 * pulse : .34
+        // As at the mill berth, the moving blue glint settles into gold
+        // only when the load really holds or the far bank has been reached.
+        ground.position.set(x, lit ? y : .029, z)
+        ground.rotation.z = lit ? 0 : time * .17
+        ground.scale.setScalar(lit || (m.kind === 'altar' ? 2.92 : 1.91))
+        ground.material.color.setHex(lit ? 0xffad30 : m.mode === 'staff' ? 0x4fceff : 0xffbd4f)
+        ground.material.opacity = lit ? 1 : m.primary ? .82 + .13 * pulse : .34
         if (arch.visible) {
           arch.position.set(x, 1.27, z)
           arch.rotation.set(0, i === 0 ? 0 : 1.13, time * .22)

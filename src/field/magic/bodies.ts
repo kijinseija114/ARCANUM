@@ -1,5 +1,6 @@
 import * as T from 'three'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import type { SceneBody } from '../../contracts'
 import { batch, commit, STEP, TAU } from '../../rendering/shared'
 import { halfHeight, surfaceAttributes, surfaceFragment, surfaceVertex, writeSurface } from '../../rendering/surface'
@@ -33,6 +34,19 @@ function crystal() {
   geometry.setAttribute('bary', new T.Float32BufferAttribute(bary, 3))
   geometry.computeVertexNormals()
   return geometry
+}
+
+// A 4 x 4 load splits in half along all three axes. Four half-length
+// billets fit each fragment's original collision box. Batch all pieces.
+function splitLogs(){
+  const parts=Array.from({length:4},(_,i)=>{
+    const r=[.45,.417,.452,.46][i]
+    return new T.CylinderGeometry(r,r*.97,[1.85,1.96,1.89,1.82][i],8,1,false,Math.PI/8)
+      .rotateX(Math.PI/2).translate((i & 1) ? .5 : -.5, (i & 2) ? .5 : -.5, 0)
+  })
+  const g=mergeGeometries(parts)
+  for(const p of parts)p.dispose()
+  return g
 }
 
 const vertexShader = /* glsl */`
@@ -96,6 +110,10 @@ const fragmentShader = /* glsl */`
       rgb+=(top*.54+.28)*(seam*(.19+.53*light)+pow(sun,12.));
       float core=exp(-dot(inside,inside)*4.);
       rgb+=core*(tint*.71+vec3(.41,.45,.5));
+    #elif defined(LOG_PIECE)
+      float light=.35+.65*max(0.,dot(N,key));
+      float rings=sin(logRadius(p)*67.);
+      rgb=mix(vec3(.22,.077,.048),vec3(.84,.48,.19)*(.84+.16*rings),smoothstep(.82,.91,abs(p.z)))*light;
     #else
       float light=dot(N,key)*.5+.5;
       float shade=.24+.35*step(.54,light)+.38*step(.79,light);
@@ -140,11 +158,12 @@ export function createBodies(scene: T.Scene, low: boolean, lighting: Lighting) {
   const meshes = {
     Light: make(new T.SphereGeometry(1, low ? 12 : 20, low ? 8 : 13), 'ORB'),
     Cube: make(new RoundedBoxGeometry(2, 2, 2, 1, .105), 'BOX'),
+    LogPiece: make(splitLogs(), 'LOG_PIECE'),
     Stone: make(new T.IcosahedronGeometry(1, 1), 'STONE'),
     Crystal: gem, Shard: gem,
   }
-  const all = [gem, meshes.Light, meshes.Cube, meshes.Stone]
-  for (const mesh of [gem, meshes.Cube, meshes.Stone]) surfaceAttributes(mesh)
+  const all = [gem, meshes.Light, meshes.Cube, meshes.Stone, meshes.LogPiece]
+  for (const mesh of [gem, meshes.Cube, meshes.Stone, meshes.LogPiece]) surfaceAttributes(mesh)
   const fragmentTint = new T.Color()
   const matrix = new T.Matrix4(), scale = new T.Vector3(), pos = new T.Vector3()
   const rotation = new T.Quaternion()
@@ -165,7 +184,8 @@ export function createBodies(scene: T.Scene, low: boolean, lighting: Lighting) {
         const plasma = shape === 'Plasma'
         const orb = shape === 'Light' || plasma, shard = shape === 'Shard'
         const mesh = orb ? meshes.Light : shard || shape === 'Crystal' ? gem
-          : shape === 'Stone' ? meshes.Stone : meshes.Cube
+          : shape === 'Stone' ? meshes.Stone
+          : body.fragment && body.packing==='logs' ? meshes.LogPiece : meshes.Cube
         if (mesh.count >= mesh.instanceMatrix.count) return
         const k = 1 - Math.pow(Math.max(0, 1 - (tick - birth + 1) / 8), 3)
         const growth = shape === 'Light' || shard ? .38 + .62 * k : 1

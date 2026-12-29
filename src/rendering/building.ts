@@ -214,7 +214,7 @@ export function panelPose(p: PanelFrame, fixed = false) {
   return matrix.compose(center, orient, size)
 }
 
-export function createBuildings(scene: T.Scene, workshop: boolean, seconds: T.IUniform<number>) {
+export function createBuildings(scene: T.Scene, workshop: boolean, seconds: T.IUniform<number>, structure?:(mat:T.Material)=>void) {
   const meshes = new Map<string, Batch>()
   const tint = new T.Color()
   function draw(kind: string, p: PanelFrame) {
@@ -226,6 +226,7 @@ export function createBuildings(scene: T.Scene, workshop: boolean, seconds: T.IU
         uniforms: { seconds }, defines: workshop ? { WORKSHOP: 1 } : {},
         transparent: glass, depthWrite: !glass, side: glass ? T.DoubleSide : T.FrontSide, forceSinglePass: true,
       })
+      structure?.(material)
       mesh = batch(scene, glass ? new T.PlaneGeometry(1.72, 1.72) : panelGeometry(kind), material, 256, glass ? 12 : 0)
       mesh.name = 'Building ' + kind
       meshes.set(kind, mesh)

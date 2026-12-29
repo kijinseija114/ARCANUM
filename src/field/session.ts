@@ -1,7 +1,10 @@
 import { breathingAir } from './exposure'
 import { packCommons, rites } from './commonsSpells'
 import {packTouch, type TouchBook} from './touchSpells'
+import {arriveAcross,continueWalk,walkingOut} from './atlas/passage'
+import type {Join} from './atlas/joins'
 import { TravelWorlds } from './travelWorlds'
+import { FieldPacer } from './pacer'
 import { arrival as fordArrival } from './objectives/crossing'
 import { riverArrival } from './objectives/river'
 import { LanguageClient } from '../ide/language-service/client'
@@ -17,8 +20,9 @@ import { packAirplay, packBook, packFirewatch, packSalvage, packSteam, packCross
 import { prepareSmoke } from './objectives/smoke'
 import { FieldInput } from './input'
 import { contactKey } from './hand'
+import { millRun } from './millRun'
 import { HandGuide } from './handGuide'
-import { chapters, fieldOptions, freeIndex, readMedals, writeMedals } from './journey'
+import { chapters, fieldOptions, freeIndex, readMedals, trialOutcome, writeMedals } from './journey'
 import { facing, horizontal, STEP, type Terrain } from './motion'
 import { loadRegion } from './regions'
 import { doorway, inside, outside, type Door, type Room } from './regions/doors'
@@ -43,6 +47,7 @@ function indoorAir(frame: WorldFrame, feet: Vec3) {
 export type FieldState = ReturnType<VillageSession['snapshot']>
 interface Transition {
   moving?: boolean
+  join?: Join
   challenge?: JourneyDestination
   ending?: Interruption
   address?: string
@@ -104,11 +109,12 @@ export class VillageSession {
   private service?: LanguageClient
   private raf = 0
   private prev = 0
-  private accumulator = 0
+  private readonly pacer = new FieldPacer()
   private lastUI = 0
   private stopped = false
   private transition = 0
   private switching = false
+  private walking?:{join:Join;ticks:number}
   private booting = true
   private context?: WebGL2RenderingContext
   private scenery?: ReturnType<typeof createScenery>
@@ -142,7 +148,7 @@ export class VillageSession {
       const context = await villageContext(this.canvas, recovering)
       if (this.stopped || !context) return
       this.context = context
-      this.scenery = createScenery(this.canvas, context, recovering, this.clock)
+      this.scenery = createScenery(this.canvas, context, recovering, this.clock,()=>this.regions.verges(this.region))
       this.service = new LanguageClient(() => {})
       this.travelBook = await packBook(this.service, workshop)
       if (this.stopped) return
@@ -171,20 +177,37 @@ export class VillageSession {
 
   snapshot() {
     const { game, panel, quiet, preview, rig } = this.input
-    const hand=this.input.hand,focus=this.input.direct?.focus
+    const hand=this.input.hand,focus=this.input.direct?.focus??this.input.staffFocus
     const basin=game.frame.basins?.[game.commons?2:0]
-    const hint=this.input.direct && !quiet ? this.handGuide.read(performance.now()/1000,this.input.direct.art,
+    const run=game.commons?millRun(game.frame):undefined
+    const land=game.frame.outdoors
+    const hint=this.region!=='village' && this.input.direct && !quiet ? this.handGuide.read(performance.now()/1000,this.input.direct.art,
       focus,!!(game.gesture || game.notice && !game.notice.reading)) : undefined
     const { position, speed, yaw } = game.actor
     const circles = game.active.filter(c => c.ground).map(c => c.origin)
     circles.push(...game.prepared.map(c => c.origin))
     return {
-      hint,art:hand?.art,usingHand:!!hand?.enabled && !preview && !this.input.inspecting,charging:focus?.charging,
+      hint,inspecting:this.input.inspecting,art:hand?.art,usingHand:!!hand?.enabled && !preview,charging:focus?.charging,
+      locked:focus?.settle===1,blocked:!!(focus?.blocked || focus?.rejected || focus?.deflected),starved:focus?.starved,
       contact:contactKey(focus?.hit?.ref),surface:focus?.hit?.surface,
       ice:basin?.cells.filter(c=>!c.broken && !c.flooded && c.iceM>=.001).length,
+      fieldFire:land?.cover.filter(c=>c.watts>0).length,soot:land?.smokeKg,
+      arrivals:land?.transfer?.incoming,departures:land?.transfer?.outgoing,
+      sediment:land?.sedimentKg,scour:land?.earth?.erodedKg,wetSoot:land?.wetSootKg,
+      lift:land?.air.reduce((s,c)=>Math.max(s,...(c.layers?.map(l=>l.vy)??[])),0),
+      indoorSmoke:game.frame.air?.reduce((s,c)=>s+(c.smokeKg??0),0),
+      frontOpen:game.frame.fronts?.filter(f=>f.open&&!f.broken).length,
+      frontBroken:game.frame.fronts?.filter(f=>f.broken).length,
+      frontIn:game.frame.fronts?.reduce((s,f)=>s+(f.smoke?.intoRoom??0),0),
+      frontOut:game.frame.fronts?.reduce((s,f)=>s+(f.smoke?.intoStreet??0),0),
+      earth:land?.earth?.movedKg,soil:land?.soilKg,embers:land?.embers.length,
+      scorched:land?.dryBurnedKg,flood:land?.waterKg,fallen:land?.members.filter(p=>p.detached).length,
+      gust:land?.air.reduce((s,c)=>Math.max(s,Math.hypot(c.gustX,c.gustZ)),0),
       fire:game.frame.bodies.filter(b=>b.burning).length+(basin?.cells.filter(c=>c.oilBurning).length??0),
       flow:basin?.cells.reduce((s,c)=>Math.max(s,Math.hypot(c.velocity?.x??0,c.velocity?.z??0)),0),
       spring:game.commons?game.frame.basins?.[3]?.pipe?.opening:undefined,
+      parcel:run && (run.arrived?'landed':run.rime?'ice':run.afloat?'water':'away'),
+      westGate:game.commons?game.frame.basins?.[1]?.pipe?.opening:undefined,
       breaks:basin?.iceBreaks,spill:game.frame.vessels?.[0]?.spilledOilKg,
       transfer:game.frame.matter?.transferJ,draft:game.frame.matter?.draftJ,
       venting:game.frame.jets?.length,flames:game.frame.matter?.fuelBurnedKg,
@@ -208,7 +231,7 @@ export class VillageSession {
   private sync = () => {
     if (this.stopped || !this.input) return
     this.lastUI = this.input.game.tick
-    this.bells.mute(!!this.input.panel)
+    this.bells.mute(!!this.input.panel||this.switching||document.hidden)
     if (this.city && !this.room) {
       this.routeLine = this.paths?.route(this.input.game.actor.position) ?? []
       this.scenery?.trail(this.routeLine, this.input.quiet)
@@ -233,6 +256,7 @@ export class VillageSession {
   castCommons(i:number) {
     const {game,panel}=this.input
     if(this.switching || panel || !game.commons || !this.commonsBook[i]) return
+    this.input.clearAim()
     game.cast(false,{point:rites[i].point},false,this.commonsBook[i])
     this.input.focus()
     this.sync()
@@ -370,10 +394,11 @@ export class VillageSession {
   }
 
   private async enter(id: RegionId, chapter: number, slot?: number,
-    { moving = false, challenge, ending = 'leave', address }: Transition = {}) {
+    { moving = false, challenge, ending = 'leave', address, join }: Transition = {}) {
     if (!this.scenery || !chapters[chapter] || this.stopped || this.switching) return
     const request = ++this.transition
     this.switching = true
+    this.bells.mute(true)
     try {
       const destination = destinationFor(chapters[chapter].id, challenge)
       const region = await loadRegion(id,address)
@@ -384,14 +409,27 @@ export class VillageSession {
       const previous = this.input?.game
       const restarting = ending === 'retry' && free
       const fresh = () => createFieldWorld(fieldOptions(chapters[chapter], region.area))
+      if(free)await this.regions.surveyRoads()
+      if (this.stopped || request !== this.transition) return
       if (restarting) previous?.suspend(ending)
-      const world = free ? await this.regions.visit(room ? id + '/' + room.door.id : id, fresh, restarting) : await fresh()
+      const world = free ? await this.regions.visit(room ? id + '/' + room.door.id : id, fresh, restarting,region.model?.climate) : await fresh()
       if (chapters[chapter].id === 'smoke') {
         try { await prepareSmoke(world, () => this.stopped || request !== this.transition) }
         catch (error) { world.dispose(); throw error }
       }
       if (this.stopped || request !== this.transition) { if(!free)world.dispose(); return }
 
+      const onFoot=join&&arriveAcross(join,previous.actor,region.area,world.frame)
+      if(join&&!onFoot){
+        // Remain on this bank when the opposing bank is impassable.
+        this.walking={join,ticks:-30}
+        this.switching=false
+        this.sync()
+        return
+      }
+      this.walking=undefined
+      const held=onFoot&&previous?this.input.leaveOnFoot():undefined
+      const view=join&&{yaw:this.scenery.rig.yaw+join.yaw,pitch:this.scenery.rig.pitch,distance:this.scenery.rig.distance}
       const quiet = moving && this.input.quiet
       const inspecting = restarting ? this.input.inspecting : undefined
       if (previous) {
@@ -418,29 +456,18 @@ export class VillageSession {
       const arrival = room ? inside(room) : chapters[chapter].id === 'river' ? riverArrival : chapters[chapter].id === 'crossing'
         ? fordArrival : chapters[chapter].id === 'bridge'
         ? { x:1.4, z:1.4, yaw:0 } : chapters[chapter].id === 'smoke'
-        ? { x:-1.18, z:2.6, yaw:0 } : returnTo && outside(returnTo)
-      if (chapters[chapter].id === 'smoke') scenery.rig.distance = 4.9
-      if (chapters[chapter].id==='river') {
-        scenery.rig.distance=3.55
-        scenery.rig.pitch=.64
-      }
-      if (chapters[chapter].id==='crossing') {
-        scenery.rig.distance=4.2
-        scenery.rig.pitch=.62
-      }
-      if (chapters[chapter].id === 'bridge') {
-        scenery.rig.distance = 3.55
-        scenery.rig.pitch = .49
-      }
-      if(free && id==='village') {
-        scenery.rig.distance=5.4
-        scenery.rig.pitch=.318
-      }
+        ? { x:-1.18, z:2.6, yaw:0 } : onFoot ?? (returnTo && outside(returnTo))
+      scenery.rig.frameVillage(chapters[chapter].id,free && id==='village')
       scenery.rig.shoulderView=free
       const game = new Expedition(world, chapter, this.bookFor(chapter), present, slot, this.loadout, region.area, moving ? previous : undefined,
         { destination, record: this.record, arrival })
 
       if (arrival) scenery.rig.yaw = arrival.yaw
+      if(join&&onFoot&&previous&&view){
+        continueWalk(join,previous.actor,game.actor)
+        game.actor.position.y=game.area.height(onFoot.x,onFoot.z)
+        Object.assign(scenery.rig,view)
+      }
       this.room = room
       this.doors = region.model?.doors ?? []
       this.routeLine = []
@@ -458,8 +485,11 @@ export class VillageSession {
       }
       const prior=this.input?.hand
       this.input = new FieldInput(this.canvas, scenery.rig, game, this.sync, this.retry, this.city && this.interact,this.hands)
+      held?.(this.input)
       if(this.input.hand) {
-        if((moving || restarting) && prior) {
+        // An explicit workshop slot wins. A direct art can travel both ways
+        // between the channel and the ford, unlike chapter-specific spells.
+        if(prior && (moving || ending==='retry' || slot===undefined && (prior.enabled || !free))) {
           this.input.hand.art=prior.art
           this.input.hand.enabled=prior.enabled
         } else if(!moving && slot!==undefined && this.book[slot]?.program) this.input.spellMode()
@@ -472,7 +502,8 @@ export class VillageSession {
       this.directions(game.actor.position)
       if (slot !== undefined && !this.book[slot].program) game.inform('工坊草稿未通过编译，先使用关卡推荐的法术。', 4)
       this.passed = false
-      this.prev = this.accumulator = this.lastProgress = 0
+      this.prev = this.lastProgress = 0
+      this.pacer.reset()
       this.switching = false
       scenery.resize()
       scenery.draw(game, 0, undefined, undefined, quiet)
@@ -490,7 +521,7 @@ export class VillageSession {
       } else if (moving) {
         if (room) game.inform(room.door.street + ' · ' + room.door.name, 1.8)
         else if (returnTo) game.inform('回到' + returnTo.street, 1.4)
-        else game.inform('抵达' + regions[id].name, 1.8)
+        else if(!onFoot) game.inform('抵达' + regions[id].name, 1.8)
       }
       this.clock.save()
       this.sync()
@@ -502,8 +533,8 @@ export class VillageSession {
     const progress = game.journey.read(game.frame)
     if (progress.finished && !this.passed) {
       this.passed = true
-      const rescue = progress.fire ?? progress.steam ?? progress.airplay ?? progress.smoke ?? progress.bridge ?? progress.crossing ?? progress.river
-      if (rescue && rescue.outcome !== 'saved') this.bells.chord([0, -5, -12], .12, .82)
+      const outcome = trialOutcome(progress)
+      if (outcome && outcome !== 'saved') this.bells.chord([0, -5, -12], .12, .82)
       else this.bells.chord([0, 4, 7, 12, 19], .148, 1.42)
       if (!progress.glimmer && game.journey.index < freeIndex) {
         this.medals[game.journey.index] = true
@@ -527,10 +558,8 @@ export class VillageSession {
       const changed = scenery.resize()
       if (!input.panel && !this.switching && !document.hidden) {
         if (game.tick > 45) scenery.sample(real)
-        this.accumulator += Math.min(.2, real)
-        let steps = 0
         const movement = input.walk()
-        while (this.accumulator >= STEP) {
+        const steps = this.pacer.run(real, () => {
           // Sample each physics tick, including catch-up ticks on slow displays.
           // Indoor enclosures have no background weather forcing.
           if (!game.area.indoors) {
@@ -539,17 +568,25 @@ export class VillageSession {
             game.world.setPrecipitation?.(sky.rain, sky.snow)
           }
           game.step(movement, scenery.rig.yaw)
+          if(this.bells.enabled)this.bells.scene(game.frame,game.actor.position,scenery.rig.yaw)
           if(game.journey.index===freeIndex) this.regions.advanceVillage(game.world,this.clock)
           this.clock.advance(1)
-          this.accumulator -= STEP
-          steps++
-        }
+        })
         this.unsavedSteps += steps
         if (this.unsavedSteps >= 600) this.saveTime()
-        if (steps || changed) scenery.draw(game, steps * STEP, input.preview, input.targetId, input.quiet,input.direct)
+        if (steps || changed) scenery.draw(game, steps * STEP, input.preview, input.targetId, input.quiet,input)
         if (game.tick - this.lastUI >= 5 || (!this.passed && game.journey.complete)) this.announce()
         const exit = !this.room && steps && crossing(this.region, game.actor.position)
         if (exit) void this.enter(exit.to, freeIndex, game.slot, { moving: true })
+        else if(steps&&!this.room&&game.journey.index===freeIndex){
+          const join=walkingOut(this.region,game.actor.position,movement,scenery.rig.yaw)
+          if(!join)this.walking=undefined
+          else{
+            if(this.walking?.join!==join)this.walking={join,ticks:0}
+            this.walking.ticks+=steps
+            if(this.walking.ticks>=11)void this.enter(join.id,freeIndex,game.slot,{moving:true,join})
+          }
+        }
       } else if (changed) scenery.draw(game, 0, input.preview, input.targetId, input.quiet)
       this.raf = requestAnimationFrame(this.animate)
     } catch (err) { this.fail(err) }

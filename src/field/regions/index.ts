@@ -3,8 +3,8 @@ import { terrain, villageTerrain } from '../motion'
 import { groundHeight, flat, wild } from './height'
 import type { RegionModel } from './types'
 
-// Only the player's current region needs a GPU mesh and a physics world.
-// Module imports are cached, but a new visit gets fresh scene resources.
+// The travel atlas surveys terrain before a visit. Only a visited region
+// needs full scene resources. A physical arrival can wake its CPU world.
 const models: Record<District, () => Promise<RegionModel>> = {
   meadow: async () => (await import('./meadow')).meadow,
   desert: async () => (await import('./desert')).desert,
@@ -18,16 +18,20 @@ const models: Record<District, () => Promise<RegionModel>> = {
 
 export async function loadRegion(id: RegionId, address?: string) {
   if (address && id !== 'capital') throw new Error('该区域没有这处建筑。')
-  if (id === 'village') return { id, area: villageTerrain } as const
+  if (id === 'village') return { id, area: villageTerrain,model:undefined } as const
   let model = await models[id]()
   if (address) {
     const door = model.doors?.find(d => d.id === address)
     if (!door) throw new Error('没有找到这处建筑的入口。')
     model = (await import('./imperial/rooms')).furnish(door)
   }
+  return modelRegion(id,model)
+}
+
+export function modelRegion(id:District,model:RegionModel){
   const height = model.walkHeight ?? (wild(id) ? (x: number, z: number) => groundHeight(id, x, z) : flat)
   const edge = model.room ? Math.max(model.room.halfX,model.room.halfZ) : regionEdge(id)
-  return { id, model, area: terrain(model.obstacles, height, model.overhangs, edge, !!model.room, model.room,id) } as const
+  return { id, model, area: terrain(model.obstacles, height, model.overhangs, edge, !!model.room, model.room,id,model.outdoors) } as const
 }
 
 export type Region = Awaited<ReturnType<typeof loadRegion>>

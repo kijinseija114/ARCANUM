@@ -15,6 +15,8 @@ export const regions = {
 export type RegionId = keyof typeof regions
 // Half the playable width. Exits, paving, camera and movement share this limit.
 export const regionEdge = (id: RegionId) => id === 'capital' ? 40 : 22
+// Leave a wider simulation apron for the mine entrance and its cliff.
+export const outdoorRadius = (id:RegionId) => regionEdge(id)+(id==='mine'?4:1)
 export type District = Exclude<RegionId, 'village'>
 export const regionIds = Object.keys(regions) as RegionId[]
 export type Direction = '北' | '东' | '南' | '西'

@@ -54,6 +54,9 @@ it.each([[0,'sank'],[1,'cracked'],[2,'saved']] as const)('凝桥 %i 次之后卸
   step(240)
   expect(status().open).toBe(true)
   expect(status().outcome).toBe(outcome)
+  const marks=game.journey.landmarks(game.frame)
+  if(outcome==='saved') expect(marks).toMatchObject([{done:true,primary:false,litRadius:expect.any(Number)}])
+  else expect(marks).toHaveLength(0)
   if(n===2) {
     expect(status().load).toBeCloseTo(9.81,1)
     expect(game.frame.basins![0].iceBreaks).toBe(0)

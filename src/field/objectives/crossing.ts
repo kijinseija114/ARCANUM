@@ -21,10 +21,13 @@ export type CrossingProgress={
 export class Crossing {
   private result:CrossingProgress={load:0,seam:.006,peak:0,distance:0,seconds:45}
   private onSheet=false
-  private lostAt?:number
+  private breach?:{tick:number;point:Vec3}
+  get waterEntry(){return this.breach}
   get finished(){return !!this.result.outcome}
   landmarks():Landmark[] {
-    return [{kind:'pad',mode:'staff',position:vec3(0,.04,-bank-1.45),done:this.finished,primary:!this.finished}]
+    if(this.breach || this.result.outcome==='timeout') return []
+    return [{kind:'pad',mode:'staff',position:vec3(0,.04,-bank-1.45),
+      done:this.result.outcome==='saved',primary:!this.finished,litRadius:1.91}]
   }
   read(){
     const p=this.result
@@ -41,13 +44,13 @@ export class Crossing {
     if(!this.onSheet && inside && load>0 && p.z>bank-.17) this.onSheet=true
     // Only count travel supported by the ice. Walking round a side, flying
     // over the break or wading in the channel cannot earn a crossing.
-    if(inside && (p.y<.1 || load<=0 && this.onSheet)) this.lostAt??=f.tick
+    if(!this.breach && inside && (p.y<.1 || load<=0 && this.onSheet)) {
+      this.breach={tick:f.tick,point:vec3(p.x,b.meanLevel,p.z)}
+    }
     if(Math.abs(p.x)>=side || p.z>=bank) this.onSheet=false
     const distance=inside && this.onSheet && load>0 ? Math.max(prev.distance,bank-p.z) : prev.distance
-    const outcome=this.lostAt!==undefined ? f.tick-this.lostAt>=18 ? 'cracked' : undefined :
+    const outcome=this.breach ? f.tick-this.breach.tick>=18 ? 'cracked' : undefined :
       this.onSheet && distance>=2*bank-.17 && p.z<=-bank ? 'saved' : seconds===0 ? 'timeout' : undefined
     this.result={seam,peak,seconds,distance,load,outcome}
-    if(this.lostAt===f.tick) return '承重面失效，小心落水。'
-    if(prev.seam<.03 && seam>=.03) return '薄带已补厚，沿冰面走向对岸。'
   }
 }

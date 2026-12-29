@@ -4,6 +4,7 @@ import type {Breeze} from './breeze'
 import type { Point } from './geometry'
 import { trees } from './map'
 import { dice, tau } from './paint'
+import type { WorldFrame } from '../../contracts/world'
 import type { Glow } from './shops'
 
 // The warm halos share a batch with fireflies and sakura petals. Animation
@@ -20,7 +21,11 @@ export function addLanternLight(parent: T.Group, time: T.IUniform, glows: Glow[]
     }
     indices.push(base, base + 1, base + 2, base, base + 2, base + 3)
   }
-  for (const [p, s] of glows) mote(p, 0, s)
+  const lamps:{i:number;key:string;size:number;lit:boolean}[]=[]
+  for (const [p,s,key] of glows){
+    if(key)lamps.push({i:pos.length/3,key,size:s,lit:true})
+    mote(p,0,s)
+  }
   for (let i = 0; i < (low ? 86 : 135); i++) {
     const a = tau * rand(), r = rand() * 16 + 2
     mote([Math.cos(a) * r, rand() * 2.8 + .2, Math.sin(a) * r], 1, .066 + rand() * .134)
@@ -96,4 +101,21 @@ export function addLanternLight(parent: T.Group, time: T.IUniform, glows: Glow[]
   const mesh = new T.Mesh(geometry, material)
   mesh.renderOrder = 1
   parent.add(mesh)
+  const effect=geometry.getAttribute('effect')
+  const ids=new Map<string,number>()
+  return (f?:WorldFrame)=>{
+    const list=f?.outdoors?.members
+    if(list&&ids.size!==list.length){
+      ids.clear()
+      list.forEach((m,i)=>ids.set(m.key,i))
+    }
+    for(const lamp of lamps){
+      const m=list?.[ids.get(lamp.key)??-1]
+      const lit=!m||!m.detached&&!m.broken&&m.strength>.22
+      if(lamp.lit===lit)continue
+      lamp.lit=lit
+      for(let j=0;j<4;j++)effect.setY(j+lamp.i,lit?lamp.size:0)
+      effect.needsUpdate=true
+    }
+  }
 }

@@ -284,6 +284,9 @@
   }
   .v-joystick i { display: grid; place-items: center; width: 42%; aspect-ratio: 1; border: 1px solid #fff3d2a1;
     border-radius: 100%; background: #2d344fc4; transform: translate(var(--joy-x,0), var(--joy-y,0)); }
+  .v-joystick[data-running] i {
+    background: #81502fe0; border-color: #ffe7a3; box-shadow: 0 0 0 4px #f6c57162, 0 0 14px #eeb454c7;
+  }
   .v-cost { display: none; }
 }
 @media (max-width: 760px) {

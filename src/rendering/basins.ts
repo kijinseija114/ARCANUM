@@ -60,6 +60,7 @@ const instanceVertex = /* glsl */`
 // is time-driven. Neither the geometry nor ice cracks animate on a still tank.
 const fragment = /* glsl */`
   uniform float seconds;
+  uniform bool commons;
   varying vec3 P, data;
   #ifdef RIGID
     varying vec3 coord;
@@ -129,6 +130,16 @@ const fragment = /* glsl */`
       rgb*=1.-.47*distanceToEdge.x;
       rgb+=smoothstep(20.,98.,data.y)*vec3(.15,.036,.014);
       alpha=.61+.17*deep+.12*rim+.1*crest;
+      if(commons){
+        // Broken water is an opening in the sheet. Keep it legible even
+        // with a moving sky reflection, streaks and foam on top of it.
+        rgb=mix(rgb,vec3(.004,.071,.16)+.14*glint+.12*shine,.42+.43*drift.w);
+        // Warm, clear shallows take on a pale jade reflection. Use the
+        // column's own temperature, leaving the oil film iridescent.
+        float warmth=smoothstep(5.,55.,data.y);
+        rgb=mix(rgb,vec3(.095,.54,.41)+vec3(.46,.41,.26)*(.32+caustic*.45+glint*.45),warmth*.88);
+        alpha=max(alpha,.88);
+      }
     #elif defined(ICE)
       vec2 q=P.xz+vec2(.43,-.61)*P.y;
       #ifdef CHIPS
@@ -140,7 +151,9 @@ const fragment = /* glsl */`
       float glint=.5+.5*sin(5.*q.y+q.x*7.+sin(q.y*14.));
       float crystal=1.-smoothstep(.0,.023+min(.055,fwidth(vein))*.57,vein);
       float top=smoothstep(.1,.94,n.y);
-      float thick=smoothstep(.001,.027,data.x);
+      // Keep intermediate repairs visibly translucent. Mottling is fixed
+      // in world space, and recedes as the actual sheet grows thicker.
+      float thick=.31*smoothstep(.001,.014,data.x)+.69*smoothstep(.014,.034,data.x);
       #ifdef CHIPS
         thick=.33+.44*data.y;
       #endif
@@ -159,11 +172,28 @@ const fragment = /* glsl */`
       rgb+=crystal*(.054+.08*thick+.08*glint+.25*stress)+edge*vec3(.34,.30,.28);
       rgb=mix(rgb,vec3(.009,.039,.085),stress*(1.-smoothstep(.01,.092,vein)));
       alpha=.54+.28*thick+.08*rim+.15*crystal+.16*edge+.17*stress;
+      #ifndef CHIPS
+        float clearIce=1.-smoothstep(.009,.032,data.x);
+        float flaws=1.-smoothstep(.006,.066,vein);
+        rgb=mix(rgb,vec3(.007,.061,.139),clearIce*top*(.24+.59*flaws));
+        rgb+=vec3(.15,.24,.29)*smoothstep(.024,.035,data.x)*top*crystal;
+        alpha+=.1*clearIce*top;
+        if(commons){
+          // A continuous frosted lip, never repeated on loose fragments.
+          rgb=mix(rgb,vec3(.68,.91,1.08),(.27+.32*thick)*top*(1.-stress));
+          rgb+=vec3(.44,.52,.61)*edge;
+          alpha=max(alpha,.79+.19*thick);
+        }
+      #endif
       #ifdef CHIPS
         float bevel=smoothstep(.44,.95,coord.y)*(1.-smoothstep(.69,.99,n.y));
         rgb=mix(rgb,sky,.12)+vec3(.25,.37,.42)*bevel;
         rgb*=.72+data.z*.43;
         alpha=.77+.2*data.y-data.x*.28;
+        if(commons){
+          rgb=vec3(.009,.121,.224)+.21*rgb+vec3(.13,.52,.58)*bevel;
+          alpha=.52+.18*data.y-.24*data.x;
+        }
       #endif
     #elif defined(TANK)
       float across=mix(coord.x,coord.z,data.y);
@@ -270,7 +300,7 @@ class Surface {
           this.fields[j+1]+=c.velocity?.z??0
           if(oil) this.fields[j+2]+=Number(!!c.oilBurning)
           else this.fields[j+2]=Math.max(this.fields[j+2],c.stressPa/1.2e6)
-          this.fields[j+3]+=oil?c.oilM??0:ice?c.iceM:Number(c.broken || c.flooded)
+          this.fields[j+3]+=oil?c.oilM??0:ice?c.iceM:Number(c.broken || !!c.flooded)
         }
       }
       for (let i = 0; i < cells.length && v < COLUMN_LIMIT * 9; i++) {
@@ -286,7 +316,7 @@ class Surface {
         this.position.setXYZ(v, c.x, height(c), c.z)
         this.edge.setXY(v, 0, 0)
         this.data.setXYZ(v,depth,temperature,stress)
-        this.dynamics.setXYZW(v,c.velocity?.x??0,c.velocity?.z??0,c.stressPa/1.2e6,Number(c.flooded || c.broken))
+        this.dynamics.setXYZW(v,c.velocity?.x??0,c.velocity?.z??0,c.stressPa/1.2e6,Number(c.broken || !!c.flooded))
         for (let j = 0; j < 4; j++) {
           let x = c.x + corners[j][0] * dx / 2, z = c.z + corners[j][1] * dx / 2
           const a = v + j + 1, b = v + (j + 1) % 4 + 1
@@ -346,11 +376,21 @@ export function belongs(p: PanelFrame, b: BasinFrame) {
   const close = (d: number) => Math.abs(d) < 1e-5
   if (p.part !== 'wall' || p.yaw || !close(a.y - h.y - b.center.y) || !close(2 * h.y - b.rimM)) return false
   const hx = .5 * b.nx * b.dx, hz = .5 * b.nz * b.dx
-  return (close(z) && close(x - h.x - hx) && close(h.z - hz)) ||
-    (close(x) && close(z - h.z - hz) && close(h.x - hx - 2 * h.z))
+  return (close(x - h.x - hx) && z + h.z <= hz + 1e-5) ||
+    (close(z - h.z - hz) && x + h.x <= hx + 2*h.z + 1e-5)
+}
+
+// The tray, its visible release lever, and the pick ray must agree on
+// which vessel carries this support. A pot on a slope has no test stand.
+export function trayBasin(p:PanelFrame,basins?:readonly BasinFrame[]) {
+  if(p.part!=='window' || p.yaw || p.half.y>=Math.min(p.half.x,p.half.z)) return
+  return basins?.find(t=>Math.abs(p.center.x-t.center.x)<1e-5 && Math.abs(p.center.z-t.center.z)<1e-5 &&
+    p.center.y>t.center.y+t.rimM && p.center.y<t.center.y+t.rimM+.5 &&
+    p.half.x<t.dx*t.nx*.5 && p.half.z<t.dx*t.nz*.5)
 }
 
 export function createBasins(scene: T.Scene, workshop: boolean, seconds: T.IUniform<number>) {
+  const commons={value:false}
   let water: Surface | undefined, ice: Surface | undefined, oil: Surface | undefined
   let sides: Batch | undefined, bases: Batch | undefined, chips: Batch | undefined, fuel: Batch | undefined
   const batches: Batch[] = []
@@ -361,7 +401,7 @@ export function createBasins(scene: T.Scene, workshop: boolean, seconds: T.IUnif
     return new T.ShaderMaterial({
       defines: { [kind]: 1, ...(kind === 'CHIPS' ? { ICE:1 } : {}), ...(instanced ? { RIGID:1 } : {}),
         ...(workshop ? { WORKSHOP:1 } : {}) },
-      uniforms:{ seconds }, vertexShader: instanced ? instanceVertex : surfaceVertex, fragmentShader: fragment,
+      uniforms:{ seconds, commons }, vertexShader: instanced ? instanceVertex : surfaceVertex, fragmentShader: fragment,
       transparent: kind !== 'BASE', depthWrite: kind === 'BASE', side: T.FrontSide,
     })
   }
@@ -416,8 +456,9 @@ export function createBasins(scene: T.Scene, workshop: boolean, seconds: T.IUnif
     box(x,y,tip,h.x,h.y,h.z)
     box(x,y,(tip+back)/2,h.x*.28,h.y,(tip-back)/2,1)
   }
-  function upload(basins: readonly BasinFrame[], pools: readonly FuelPoolFrame[], panels: readonly PanelFrame[]) {
+  function upload(basins: readonly BasinFrame[], pools: readonly FuelPoolFrame[], panels: readonly PanelFrame[], village=false) {
     reset()
+    commons.value=village
     for (const b of basins) {
       stand(b)
       for (const c of b.cells) {
@@ -471,14 +512,10 @@ export function createBasins(scene: T.Scene, workshop: boolean, seconds: T.IUnif
         pool.radius, pool.depth * .5, pool.radius)
     }
     const remaining = basins.length ? panels.filter(p => {
-      if (p.part === 'window' && !p.yaw && p.half.y < Math.min(p.half.x, p.half.z)) {
-        const b = basins.find(t => Math.abs(p.center.x - t.center.x) < 1e-5 &&
-          Math.abs(p.center.z - t.center.z) < 1e-5 && p.center.y > t.center.y + t.rimM &&
-          p.center.y < t.center.y + t.rimM + .5 && p.half.x < t.dx*t.nx*.5 && p.half.z < t.dx*t.nz*.5)
-        if (b) {
-          if (!p.hidden) support(p, b)
-          return false
-        }
+      const tray = trayBasin(p,basins)
+      if (tray) {
+        if (!p.hidden) support(p, tray)
+        return false
       }
       const basin = basins.find(b => belongs(p,b))
       if (!basin) return true

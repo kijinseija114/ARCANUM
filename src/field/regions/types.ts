@@ -8,6 +8,9 @@ import type { Door, Room } from './doors'
 
 /** One independently buildable district. +X east, -Z north. Distances in metres. */
 export interface RegionModel {
+  outdoors?:import('../../contracts').OutdoorSpec
+  /** Authored silhouettes that can be seen across adjoining ground. */
+  buildVerge?(m:Masonry,visible:(x:number,z:number)=>boolean):void
   /** Defaults to Starhaven's seasonal weather. All rows sum to 100. */
   climate?: WeatherOdds
   /** A constructed surface above the ground, such as the palace stairs. */

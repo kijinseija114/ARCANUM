@@ -2,12 +2,13 @@ import * as T from 'three'
 import {flameStrength} from './groundOil'
 import type { AirFrame,ChamberFrame, SceneBody, WorldFrame } from '../contracts/world'
 import { batch, commit, randomStream, reducedMotion, stamp, STEP, TAU } from './shared'
-import { halfHeight } from './surface'
+import { halfHeight, wetLine } from './surface'
 
-const enum Kind { Flame, Smoke, Ash, Ember, Droplet, Dust, Glass, Shock }
+export const enum Kind { Flame, Smoke, Ash, Ember, Droplet, Dust, Glass, Shock, Haze, Firebrand }
 const orange = new T.Color(1, .38, .032)
 const smoke = new T.Color(.11, .098, .087)
 const steam = new T.Color(.77, .83, .91)
+const sprayTint = new T.Color(.31,.84,1.06)
 const ash = new T.Color(.25, .22, .19)
 const soot=new T.Color(.049,.038,.051)
 function localAir(air:readonly AirFrame[],p:{x:number;y:number;z:number}) {
@@ -41,7 +42,12 @@ const vertexShader = /* glsl */`
       pos.xz+=instanceColor.rg*height*uv.y*uv.y;
     }
     vec4 eye=viewMatrix*vec4(pos,1.);
-    if(behavior.x>.5) eye.xy+=position.xy*vec2(width,height);
+    if(behavior.x>8.5){
+      vec2 v=(viewMatrix*vec4(instanceColor,0.)).xy;
+      vec2 axis=length(v)>.01 ? normalize(v) : vec2(0.,1.);
+      eye.xy+=vec2(axis.y,-axis.x)*position.x*width
+        +axis*(position.y*width-min(.47,height*length(v))*(1.-uv.y));
+    }else if(behavior.x>.5) eye.xy+=position.xy*vec2(width,height);
     gl_Position=projectionMatrix*eye;
   }
 `
@@ -68,16 +74,42 @@ const fragmentShader = /* glsl */`
     vec3 color=vTint;
     if(mode<.5){
       float y=vUV.y;
-      vec2 w=vec2(1.9*p.x+seed,3.7*y-seconds*3.4);
+      float wild=t;
+      vec2 w=vec2(1.9*p.x+seed,3.7*y-seconds*(3.4+wild*.56*sin(seed))+.73*wild*seed);
       float curl=noise(w*.83)-.5;
       float detail=noise(w*2.6+curl)-.5;
       float x=abs(p.x+curl*y*.93);
       float core=.88-x-.67*y+curl*.63+detail*.29;
       core-=.29*y*y;
+      if(wild>.0){
+        // The foot remains attached to the fuel. Break its horizontal
+        // silhouette into several strands with different rise speeds.
+        float braid=noise(vec2(4.7*p.x+seed+.72*curl,2.1*y-3.1*seconds));
+        float split=sin(9.3*p.x+1.36*curl+seed+.44*sin(seconds*5.+seed));
+        float strand=.46*(braid-.5)+.092*split;
+        core+=wild*(strand*(.47+.8*y)+detail*.25+.045-.136*x);
+        y+=wild*(.085*(braid-.7)-.072*x*x);
+      }
       color=mix(vec3(.85,.043,.001),vec3(1.5,.43,.014),smoothstep(.04,.41,core));
       color=mix(color,vec3(1.85,1.21,.36),smoothstep(.42,.76,core));
-      alpha*=smoothstep(-.12,.22,core)*smoothstep(0.,.11,y)
-        *(1.-smoothstep(.78,1.,y))*(1.-smoothstep(.78,.99,abs(p.x)));
+      color=mix(color,vec3(2.12,1.57,.69),wild*.55*smoothstep(.31,.73,core));
+      alpha*=smoothstep(-.12,.22,core)*smoothstep(-.055*wild,.11+.09*wild,y)
+        *(1.-smoothstep(.78,1.,vUV.y))*(1.-smoothstep(.78,.99,abs(p.x)));
+    }else if(mode>8.5){
+      float core=1.-smoothstep(.14,.88,abs(p.x));
+      color=mix(vec3(.89,.061,.011),vec3(2.,1.04,.15),core*t*vUV.y);
+      alpha*=core*smoothstep(0.,.72,vUV.y)*(1.-smoothstep(.82,1.,vUV.y));
+    }else if(mode>7.5){
+      vec2 q=(p+vec2(.23*t,-.26*t))*1.9+seed;
+      float f=noise(q+vec2(.14,-.36)*seconds);
+      float whorl=noise(2.29*q+f*.74+vec2(.04,-.98)*seconds);
+      float dist=dot(p,p)+.59*(f-.45)+.35*(whorl-.5);
+      float shell=1.-smoothstep(.13,.94,dist);
+      float lit=clamp(.29+.5*p.y-.21*p.x+.68*(f-.5)+.5*(whorl-.5),0.,1.);
+      float glow=exp(-5.1*t)*(1.-vUV.y);
+      color=mix(vec3(.028,.02,.037),vec3(.225,.185,.194),lit)+vec3(.102,.123,.158)*t;
+      color+=vec3(.42,.091,.018)*glow;
+      alpha*=shell*(.3+.38*f+.29*whorl);
     }else if(mode<1.5){
       vec2 q=p*2.15+seed+vec2(.86*t,-1.46*t);
       float f=noise(q);
@@ -113,11 +145,9 @@ const fragmentShader = /* glsl */`
   }
 `
 
-export function createReactions(scene: T.Scene, low: boolean, workshop = false,
-  motion:Pick<MediaQueryList,'matches'>|undefined=reducedMotion) {
-  const cap = low ? 192 : 512
+export function reactionSheet(scene:T.Scene,cap:number,workshop=false,segments=1){
   const behavior = new T.InstancedBufferAttribute(new Float32Array(cap * 2 * 4), 4).setUsage(T.DynamicDrawUsage)
-  const quad = new T.PlaneGeometry(2, 2)
+  const quad = new T.PlaneGeometry(2,2,1,segments)
   quad.setAttribute('behavior', behavior)
   const seconds = { value: 0 }
   const mesh = batch(scene, quad, new T.ShaderMaterial({
@@ -127,6 +157,13 @@ export function createReactions(scene: T.Scene, low: boolean, workshop = false,
   }), cap * 2, 11)
   mesh.name = 'Material reactions'
   mesh.visible = false
+  return {behavior,quad,seconds,mesh}
+}
+
+export function createReactions(scene: T.Scene, low: boolean, workshop = false,
+  motion:Pick<MediaQueryList,'matches'>|undefined=reducedMotion) {
+  const cap = low ? 192 : 512
+  const {behavior,quad,seconds,mesh}=reactionSheet(scene,cap,workshop)
   const pool = Array.from({ length: cap }, () => ({
     mode: Kind.Ash as Kind, start: -1, ttl: 0, radius: 0, seed: 0, opacity: 1,
     chamber: undefined as ChamberFrame | undefined,
@@ -136,6 +173,7 @@ export function createReactions(scene: T.Scene, low: boolean, workshop = false,
   const spin = new T.Quaternion(), up = new T.Vector3(), offset = new T.Vector3(), flow = new T.Vector3()
   let cursor = 0, last = -1, random = randomStream(31891), dirty = false
   let list: readonly SceneBody[] = []
+  let basins:WorldFrame['basins']
   let air:readonly AirFrame[]=[]
   let still:WorldFrame|undefined
   function reset() {
@@ -144,6 +182,7 @@ export function createReactions(scene: T.Scene, low: boolean, workshop = false,
     mesh.visible = dirty = false
     last = -1
     list = []
+    basins=undefined
     air=[]
     still=undefined
     random = randomStream(31891)
@@ -215,6 +254,7 @@ export function createReactions(scene: T.Scene, low: boolean, workshop = false,
   function tick(frame: WorldFrame) {
     if (frame.tick < last) reset()
     list = frame.bodies
+    basins=frame.basins
     air=frame.air??[]
     dirty = true
     if (last === frame.tick && !!still===!!motion?.matches) return
@@ -231,6 +271,16 @@ export function createReactions(scene: T.Scene, low: boolean, workshop = false,
     for (const c of frame.chambers ?? []) vent(c)
     for (const e of frame.effects) {
       if (!budget) break
+      if (e.type === 'debris') {
+        // Short, local dust spray, driven by the actual contact speed at
+        // the tip or edge. Avoid magical rings around falling architecture.
+        const speed = Math.min(3, e.strength * .39)
+        const count = Math.min(budget, Math.ceil((low ? 3 : 7) * speed))
+        budget -= count
+        tint.setRGB(e.color.r, e.color.g, e.color.b, T.SRGBColorSpace)
+        for (let i = 0; i < count; i++) puff(Kind.Dust, e.position, tint, .04 + speed*.019, .61 + speed*.67)
+        continue
+      }
       if (e.type === 'rupture') {
         const r = e.radius ?? .55
         const speed = 1.6 + 3.7 * Math.sqrt(Math.min(1, Math.max(0, e.strength) / 18000))
@@ -341,15 +391,94 @@ export function createReactions(scene: T.Scene, low: boolean, workshop = false,
       }
     }
     for(const p of frame.groundOil??[]) if(p.burning) burn(p.position.x,p.position.y,p.position.z,p.radius*flameStrength(p.oilPowerW,Math.PI*p.radius**2,p.depth),p.parcelId??0)
+    // Leave a few short-lived highlights in the actual wake of airborne
+    // water. A diverted or intercepted jet takes its wake with it.
+    if(!workshop && frame.basins?.length && frame.water?.length){
+      let glints=low?1:3
+      for(const c of frame.water){
+        if(!budget || !glints)break
+        const v=c.velocity
+        if(c.grounded!==false || c.kg<.01 || v.x*v.x+v.y*v.y+v.z*v.z<5)continue
+        const drop=puff(Kind.Droplet,c.position,sprayTint,.026+Math.min(.033,c.radius*.7),.36)
+        drop.velocity.addScaledVector(offset.copy(v),.21)
+        drop.ttl=.20
+        drop.opacity=.84
+        glints--;budget--
+      }
+    }
     for (const b of list) {
       if (!budget) break
+      // Mist at the point of contact, not at a spell's intended target.
+      // Drops that miss the body never cool it or leave an impact plume.
+      const cycle = last + b.handle.id
+      const temp=b.temperatureC??20
+      const splash=b.wetContact
+      if(splash?.medium==='spray' && splash.joules>24 && !workshop){
+        const s=Math.min(1,Math.sqrt(splash.joules/1800))
+        const size=.043+.094*s
+        const spray=puff(Kind.Droplet,splash.point,steam,size*.34,.95+.65*s)
+        spray.velocity.x*=1.8
+        spray.velocity.z*=1.8
+        budget--
+        if(budget && temp>98) {
+          const vapor=puff(Kind.Smoke,splash.point,steam,size,.72)
+          vapor.ttl=.62
+          vapor.opacity=.68+s*.32
+          budget--
+        }
+      }
+      if(!budget)break
+      const wake=b.riverContact
+      // A wavelet has two shoulders downstream of the bow. The relative
+      // velocity selects the upstream face even when the hull overtakes
+      // the current. A resting, co-moving or drowned box throws no spray.
+      if(wake&&!workshop&&wake.dragJ>.012&&(b.airFraction??0)>.005&&cycle%(low?5:2)===0){
+        const {x,z}=wake.slip,h=Math.hypot(x,z)
+        const strength=Math.min(1,Math.sqrt(wake.dragJ/1.6))
+        const a=h>.05?Math.atan2(x,z):cycle*2.4
+        const side=random()<.5?-1:1,u=Math.sin(a),v=Math.cos(a),r=b.size
+        point.set(b.position.x+(.7*side*v-.76*u)*r,wake.level+.02,b.position.z-(.7*side*u+.76*v)*r)
+        const drop=puff(Kind.Droplet,point,sprayTint,.012+.025*strength,.35+.97*strength)
+        drop.velocity.x+=b.velocity.x+.42*x+side*v*strength
+        drop.velocity.z+=b.velocity.z+.42*z-side*u*strength
+        drop.opacity=.38+.5*strength
+        drop.ttl=.15+.2*strength
+        if(!--budget)break
+      }
+      const onIce=splash?.medium==='ice' && splash.joules>12
+      const level=!workshop&&(wake?wake.vaporKg>1e-8:temp>80&&(b.airFraction??1)>0)?
+        (onIce?splash.point.y:wetLine(b,basins)):undefined
+      if(level!==undefined && cycle%(low?5:3)===0) {
+        const angle=onIce?Math.atan2(splash.point.x-b.position.x,splash.point.z-b.position.z)+.42*Math.cos(cycle):cycle*2.4
+        const r=b.size
+        point.set(b.position.x+Math.sin(angle)*r,level+.034,b.position.z+Math.cos(angle)*r)
+        const mist=puff(Kind.Smoke,point,steam,.043+.29*r,.42)
+        mist.ttl=.64
+        mist.opacity=wake?Math.min(1,Math.sqrt(wake.vaporKg/.00032)):T.MathUtils.smoothstep(temp,80,232)
+        budget--
+      }
+      // The wood next to a flame warms before it ignites. A thin thread of
+      // smoke is deliberately quieter than the plume of burning material.
+      if(!workshop && budget && !b.burning && b.material==='Wood' && temp>155 &&
+        (b.fuelFraction??1)>.02 && (b.airFraction??1)>.1 && cycle%(low?9:5)===0) {
+        point.copy(b.position)
+        point.y+=halfHeight(b)
+        if(wake)point.y=Math.max(point.y,wake.level+.02)
+        point.x+=Math.sin(1.6*cycle)*b.size*.48
+        const wisp=puff(Kind.Smoke,point,ash,.046+.16*b.size,.56)
+        wisp.velocity.x*=.23
+        wisp.velocity.z*=.23
+        wisp.opacity=.73*T.MathUtils.smoothstep(temp,155,271)
+        budget--
+      }
+      if(!budget)break
       if (!b.burning) continue
       if(localAir(air,b.position)) continue
-      const cycle = last + b.handle.id
       if (cycle % (low ? 6 : 3)) continue
       const r = b.size*Math.sqrt(b.airFraction??1), angle = TAU * random()
       point.copy(b.position)
       point.y += halfHeight(b) + .38 * r
+      if(wake)point.y=Math.max(point.y,wake.level+.02)
       point.x += Math.cos(angle) * .71 * r
       point.z += Math.sin(angle) * .71 * r
       if (cycle % (low ? 12 : 6) === 0) puff(Kind.Smoke, point, smoke, r * .77, 1.03)
@@ -379,7 +508,10 @@ export function createReactions(scene: T.Scene, low: boolean, workshop = false,
       }
       left--
     }
-    for(const b of list)if(b.burning)column(b.position.x,b.position.y+halfHeight(b),b.position.z,b.size,smoke,.56*(b.airFraction??1))
+    for(const b of list)if(b.burning){
+      const top=b.position.y+halfHeight(b)
+      column(b.position.x,Math.max(top,b.riverContact?.level??top),b.position.z,b.size,smoke,.56*(b.airFraction??1))
+    }
     for(const p of frame.groundOil??[]) if(p.burning) {
       const r=p.radius*flameStrength(p.oilPowerW,Math.PI*p.radius**2,p.depth)
       column(p.position.x,p.position.y,p.position.z,r,soot,.55)
@@ -425,7 +557,9 @@ export function createReactions(scene: T.Scene, low: boolean, workshop = false,
       const count = low ? 4 : 7, r = b.size
       const cell=localAir(air,b.position)
       const oxygen=cell?T.MathUtils.smoothstep(cell.oxygen,.105,.209):1
-      const fuel = (.5 + .5 * Math.sqrt(Math.max(0, b.fuelFraction ?? 1)))*(.28+.72*oxygen)*Math.sqrt(b.airFraction??1)
+      const level=wetLine(b,basins)
+      const intensity=.26+.74*T.MathUtils.smoothstep(b.temperatureC??350,235,345)
+      const fuel = (.5 + .5 * Math.sqrt(Math.max(0, b.fuelFraction ?? 1)))*(.28+.72*oxygen)*Math.sqrt(b.airFraction??1)*intensity
       // Intersect a vertical ray with the rotated cuboid, so turning a crate
       // upside down does not bury its flame beneath the floor.
       spin.copy(b.rotation).invert()
@@ -444,7 +578,8 @@ export function createReactions(scene: T.Scene, low: boolean, workshop = false,
           (ry - Math.sign(up.y) * offset.y) / Math.abs(up.y),
           (r - Math.sign(up.z) * offset.z) / Math.abs(up.z))
         point.add(b.position)
-        point.y += exit - .3 * r
+        if(level!==undefined && point.y+exit<level)continue
+        point.y = Math.max(level??-Infinity,point.y+exit-.3*r)
         const h = r * (2.1 + .45 * Math.sin(seed + seconds.value * 6.4)) * fuel
         sprite(Kind.Flame, tint, r * .81, h, 0, seed, .58+.33*oxygen)
       }

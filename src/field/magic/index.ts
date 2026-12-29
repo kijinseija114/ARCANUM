@@ -3,6 +3,8 @@ import type { Color, SceneBody, Vec3, WorldFrame } from '../../contracts'
 import { STEP } from '../../rendering/shared'
 import { createReactions } from '../../rendering/reactions'
 import { createFlow } from '../../rendering/flow'
+import type {Verge} from '../regions/verge'
+import {createOutdoorView} from './outdoors'
 import { createBodies } from './bodies'
 import { createEffects } from './effects'
 import { createInscriptions } from './inscriptions'
@@ -11,15 +13,16 @@ import { createPaths } from './trails'
 
 export type { FieldSeal } from './inscriptions'
 
-export function createMagic(scene: T.Scene, low: boolean) {
+export function createMagic(scene: T.Scene, low: boolean, structure?:(mat:T.Material)=>void) {
   const light = createLighting(scene)
   const bodies = createBodies(scene, low, light)
   const paths = createPaths(scene, low)
   const effects = createEffects(scene, low, light)
   const seals = createInscriptions(scene, low, light)
   const reactions = createReactions(scene, low)
-  const flow = createFlow(scene)
-  const components = [light, bodies, paths, effects, seals, reactions, flow]
+  const flow = createFlow(scene,false,structure)
+  const outdoor=createOutdoorView(scene,low,light)
+  const components = [light, bodies, paths, effects, seals, reactions, flow,outdoor]
   const debris: SceneBody[] = []
   const fires: SceneBody[] = []
   const embers: SceneBody[] = []
@@ -56,6 +59,7 @@ export function createMagic(scene: T.Scene, low: boolean) {
       }
       paths.tick(frame)
       reactions.tick(frame)
+      outdoor.tick(frame)
       flow.tick(frame)
       effects.tick(frame, paths.active, step * STEP)
     },
@@ -63,7 +67,7 @@ export function createMagic(scene: T.Scene, low: boolean) {
       effects.release(origin, aim, ground, tint, step * STEP)
     },
     setCircles: seals.setCircles,
-    update(dt: number, elapsed: number, camera: T.PerspectiveCamera, height: number) {
+    update(dt: number, elapsed: number, camera: T.PerspectiveCamera, height: number, commons=false,banks?:readonly Verge[]) {
       const pixels = height * .5 * camera.projectionMatrix.elements[5]
       light.reset()
       paths.upload(step * STEP)
@@ -77,7 +81,8 @@ export function createMagic(scene: T.Scene, low: boolean) {
       }
       effects.upload(step * STEP, pixels)
       reactions.upload()
-      flow.upload()
+      outdoor.upload(banks)
+      flow.upload(commons)
       seals.update(dt)
       light.upload()
     },

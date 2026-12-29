@@ -1,4 +1,4 @@
-import { MAX_STROKE, vec3, type EntityHandle, type HostAPI, type Vec3, type WorldFrame } from '../contracts'
+import { MAX_STROKE, WATER_LIFT_M, vec3, type EntityHandle, type HostAPI, type Vec3, type WorldFrame } from '../contracts'
 import type { LanguageClient } from '../ide/language-service/client'
 import type { FieldCastContext } from '../world'
 import {conductionPort} from '../world/enthalpy'
@@ -22,6 +22,12 @@ interface Formula { title:string; art:Art; fees:number[]; code:string; entity?:b
 const formulas={
   Warm:{title:'升温',art:'heat',fees:heat,entity:true,code:'heat(target, stroke_mana(0));'},
   Cool:{title:'抽热',art:'cold',fees:heat,entity:true,code:'chill(target, stroke_mana(0));'},
+  LinkSurfaces:{title:'引热',art:'cold',fees:[512,4096],
+    code:'let q = conduct_surfaces(cast_aim(), stroke_point(0), stroke_mana(0));'},
+  LinkLand:{title:'引热',art:'cold',fees:[512,4096],entity:true,
+    code:'let q = conduct_land(target, stroke_point(0), stroke_mana(0));'},
+  LinkShore:{title:'引热',art:'cold',fees:[512,4096],
+    code:'let q = conduct_shore(cast_aim(), stroke_point(0), stroke_mana(0));'},
   LinkWater:{title:'引热入水',art:'cold',fees:[512,4096],entity:true,
     code:'let q = conduct_water(target, stroke_point(0), stroke_mana(0));'},
   LinkFuel:{title:'引热入油',art:'cold',fees:[512,4096],entity:true,
@@ -34,6 +40,14 @@ const formulas={
         return;
       }
     }`},
+  Dry:{title:'引火',art:'heat',fees:heat,code:trace('heat_land')},
+  Smother:{title:'退火',art:'cold',fees:heat,code:trace('chill_land')},
+  Furrow:{title:'开沟',art:'push',fees:[256,1024,1536],code:'let kg = furrow(cast_aim(), stroke_impulse(), stroke_mana(0));'},
+  Dew:{title:'凝露',art:'cold',fees:[256,1024,2048],code:'let q = chill_air(cast_aim(),stroke_mana(0));'},
+  Plume:{title:'热涌',art:'heat',fees:[512,2048,4096],code:'heat_air(cast_aim(),stroke_mana(0));'},
+  Draft:{title:'引风',art:'push',fees:[64],code:'let j = draft_at(cast_aim(), stroke_impulse(), stroke_mana(0));'},
+  Stream:{title:'拨流',art:'push',fees:[64,256],code:'let j = drive_flow(cast_aim(), stroke_impulse(), stroke_mana(0));'},
+  Gust:{title:'送风',art:'push',fees:[64],code:'let j = gust_at(cast_aim(), stroke_impulse(), stroke_mana(0));'},
   Thaw:{title:'融冰',art:'heat',fees:heat,code:trace('heat_water')},
   Frost:{title:'结霜',art:'cold',fees:heat,code:trace('chill_water')},
   Kindle:{title:'暖油',art:'heat',fees:heat,code:trace('heat_fuel')},
@@ -47,6 +61,7 @@ const formulas={
       if length(air) < 0.00001 { return; }
       wait_ticks(1);
     }`},
+  Shower:{title:'扬水',art:'push',fees:[32],code:'let kg = spray_water(cast_aim(), stroke_impulse(), stroke_mana(0));'},
   Wave:{title:'推浪',art:'push',fees:[32],code:'push_water(cast_aim(), stroke_impulse(), stroke_mana(0));'},
   Shove:{title:'推移',art:'push',fees:[512],entity:true,code:'apply_impulse(target, stroke_impulse());'},
   Turn:{title:'转闸',art:'push',fees:[12],code:'let p = cast_aim(); set_gate(p, 1.0 - gate_at(p));'},
@@ -79,6 +94,9 @@ export interface TouchIntent {
   path:Contact[]
   direction?:Vec3
   end?:Contact
+  spray?:Contact
+  /** The first drag after the soil mark appears orients a cut. */
+  till?:boolean
 }
 export interface TouchCast extends TouchIntent { action:Action; limit:number; amount:number }
 export interface Delivery {
@@ -91,14 +109,40 @@ export interface Delivery {
 }
 
 const isWater=(h:Hit)=>h.surface==='water' || h.surface==='ice'
+const land=(h:Hit)=>h.surface==='cover'||h.surface==='member'
+export const shoreHit=(h?:Hit)=>!!h&&h.ref.kind==='basin'&&isWater(h)
+// Route a thermal link through the visible surface of a plant. A taller
+// ear can reach over a low sill, a short charred stalk no longer can.
+export const landPort=(h:Hit)=>h.surface==='cover'?h.mark:h.point
+const pair=(hit:Hit,end:Hit)=>land(hit)?{site:hit,other:end}:land(end)?{site:end,other:hit}:undefined
 export function actionFor(hit:Hit,t:TouchIntent,end?:Hit):Action|undefined {
   const {surface:s,ref}=hit
+  if(t.end&&t.art!=='push'&&(land(hit)||end&&land(end))){
+    const other=end&&pair(hit,end)?.other
+    if(other&&land(other))return 'LinkSurfaces'
+    if(shoreHit(other))return 'LinkShore'
+    return other?.prop?.material&&other.prop.role!=='fixed'&&other.prop.role!=='moving'?'LinkLand':undefined
+  }
+  if(ref.kind==='runoff')return t.art==='push'?'Stream':undefined
+  if(ref.kind==='front'){
+    if(t.art!=='push')return
+    if(t.direction||s==='vent')return 'Draft'
+    return !hit.opened&&t.strength>=.65?'Knock':'Swing'
+  }
+  if(ref.kind==='draft')return t.art==='push'?'Draft':t.art==='heat'?'Plume':'Dew'
+  if(t.art==='push'&&t.direction?.y&&(land(hit)||s==='ground'))return 'Draft'
+  if(hit.soil&&t.art==='push'&&(!t.direction||t.till)&&t.strength>=.82)return 'Furrow'
+  if(s==='ground')return t.art==='push'?'Gust':undefined
+  if(s==='cover'||s==='member'){
+    if(t.art==='push')return s==='member'&&!hit.detached&&t.strength>=.65&&!t.direction?'Knock':'Gust'
+    return t.art==='heat'?'Dry':'Smother'
+  }
   if(s==='gate') return 'Turn'
   if(t.art==='push' && (s==='vent' || hit.opened && (s==='window'||s==='door') && t.direction)) return 'Vent'
   if(s==='door' || s==='window' || s==='latch') return 'Swing'
   if(t.art==='push') {
     if(ref.kind==='vessel') return t.direction?'Tilt':'Lid'
-    if(ref.kind==='basin' && s!=='ice') return 'Wave'
+    if(ref.kind==='basin' && s!=='ice')return t.spray?(s==='water'?'Shower':undefined):'Wave'
     if(s==='body' && hit.prop?.role!=='fixed' && hit.prop?.role!=='moving') return 'Shove'
     if(s==='wall' && t.strength>=.65) return 'Knock'
     return
@@ -125,17 +169,26 @@ export function actionFor(hit:Hit,t:TouchIntent,end?:Hit):Action|undefined {
 
 function allowance(action:Action,k:number) {
   switch(action) {
+    case 'Dry': return Math.round(8192+24576*k)
+    case 'Smother': return Math.round(4096+12288*k)
+    case 'Furrow': return Math.round(360+1040*Math.max(0,(k-.82)/.18))
+    case 'Stream': return Math.round(18+174*k*k)
+    case 'Draft':
+    case 'Gust': return Math.round(7+57*k)
     case 'Warm': return Math.round(4096+28672*k)
     case 'Cool': return Math.round(2048+14336*k)
-    case 'LinkWater': case 'LinkFuel': return Math.round(256+3840*k)
+    case 'LinkWater': case 'LinkFuel': case 'LinkSurfaces': case 'LinkLand': case 'LinkShore': return Math.round(256+3840*k)
     case 'Conduit': return Math.round(1024+3071*k) // query_sphere costs the last MP
     case 'Kindle': return Math.round(4096+12288*k)
     case 'Quench': return Math.round(512+3584*k)
     case 'Air': return Math.round(170+150*k)
+    case 'Dew': return Math.round(240+1808*k)
+    case 'Plume': return Math.round(512+3584*k)
     case 'Frost': return Math.round(4096+28672*k)
     case 'Thaw': return Math.round(4096+28672*k)
     case 'Knock': return Math.round(1024+3072*k)
     case 'Vent': return 32*Math.round(2+22*k)
+    case 'Shower': return Math.round(2+23*k)
     case 'Wave': return Math.round(4+28*k)
     default: return formulas[action].fees[0]
   }
@@ -150,7 +203,11 @@ export function touchSpell(book:TouchBook,frame:WorldFrame,input:TouchIntent,bud
   const action=actionFor(hit,{...input,strength},input.end && contactAt(frame,input.end))
   if(!action) return
   const fees=formulas[action].fees,cap=fees.filter(m=>m<=budget).at(-1)
-  const amount=Math.min(allowance(action,strength),cap??fees[0])
+  // A short flick onto a nearby object should leave water for a second
+  // throw. At long range the same work lifts less mass, as in spray_water.
+  const request=action==='Shower' && input.spray?.kind==='body'
+    ? 1+Math.floor(24*strength**3) : allowance(action,strength)
+  const amount=Math.min(request,cap??fees[0])
   const limit=fees.find(m=>m>=amount)!
   const spell=book.get(action+limit)
   if(!spell) return
@@ -158,12 +215,36 @@ export function touchSpell(book:TouchBook,frame:WorldFrame,input:TouchIntent,bud
   return {spell,touch,point:hit.point}
 }
 
+// Aiming solves just the initial velocity. The preview is a ballistic
+// estimate. After release the water can be blown aside or hit a roof.
+export function waterArc(frame:WorldFrame,start:Hit,end:Contact){
+  const target=contactAt(frame,end)
+  if(!target||!frame.outdoors||start.surface!=='water'||start.ref.kind!=='basin'||
+    !(end.kind==='cover'||end.kind==='ground'||end.kind==='member'||target.prop?.role==='test'))return
+  const a=start.point,b=target.point
+  const dx=b.x-a.x,dz=b.z-a.z,r=Math.hypot(dx,dz)
+  if(r<.4||r>19)return
+  const y=a.y+WATER_LIFT_M
+  const h=b.y+(end.kind==='cover'?.04-frame.outdoors.cover[end.id].half.y:
+    target.prop?.size ? target.prop.size*.6 : 0)-y
+  const t=clamp(Math.sqrt(2*Math.hypot(r,h)/9.81),.69,1.85)
+  const v=vec3(dx/t,h/t+4.905*t,dz/t)
+  if(v.y<.15||Math.hypot(v.x,v.y,v.z)>16)return
+  const points=Array.from({length:21},(_,i)=>{
+    const s=i*t/20
+    return vec3(a.x+s*v.x,y+s*(v.y-4.905*s),a.z+s*v.z)
+  })
+  return {v,points,impact:points[20]}
+}
+
 function unit(p:Vec3) {
   const r=Math.hypot(p.x,p.z)
   return r<1e-6?vec3(0,0,-1):vec3(p.x/r,0,p.z/r)
 }
+export const strokeAxis=(hit:Hit,feet:Vec3,direction?:Vec3)=>
+  unit(direction??vec3(hit.point.x-feet.x,0,hit.point.z-feet.z))
 export function shove(hit:Hit,feet:Vec3,strength:number,direction?:Vec3) {
-  const dir=unit(direction??vec3(hit.point.x-feet.x,0,hit.point.z-feet.z))
+  const dir=strokeAxis(hit,feet,direction)
   const j=Math.min(52,(hit.prop?.massKg??1)*(3.1+8*strength))
   return vec3(dir.x*j,(.16+.24*strength)*j,dir.z*j)
 }
@@ -197,6 +278,37 @@ export function skimStrength(hit:Hit,point:Vec3,charge:number) {
 }
 const argument=(point:Vec3,mana:number)=>[{point,mana}]
 
+// Coalesced touch events can jump several metres along the same row.
+// Clip the segment to the actual planted rectangles, including partial
+// border cells. A single shared corner is not a strip of vegetation.
+export function traceCover(frame:WorldFrame,t:TouchIntent,previous:number|undefined,next:number){
+  const cover=frame.outdoors?.cover,ref=t.ref
+  if(!cover||ref.kind!=='cover'||previous===next||t.path.length>=MAX_STROKE-1)return
+  const a=previous===undefined?undefined:cover[previous]?.center,b=cover[next]?.center
+  if(!b)return
+  const add=(id:number)=>{
+    if(id!==ref.id&&t.path.length<MAX_STROKE-1&&!t.path.some(p=>p.id===id))
+      t.path.push({kind:'cover',id})
+  }
+  if(a){
+    const dx=b.x-a.x,dz=b.z-a.z
+    const crossed:{id:number;enter:number}[]=[]
+    const steps=Math.abs(Math.floor(a.x)-Math.floor(b.x))+Math.abs(Math.floor(a.z)-Math.floor(b.z))
+    if(steps>1)for(let id=0;id<cover.length;id++){
+      const f=cover[id]
+      if(id===previous||id===next||f.fuelKg<=0||f.exposed<.025)continue
+      const x=f.center.x-a.x,z=f.center.z-a.z,h=f.half
+      if(dx===0&&Math.abs(x)>=h.x||dz===0&&Math.abs(z)>=h.z)continue
+      const u=dx?x/dx:0,v=dz?z/dz:0
+      const ex=dx?h.x/Math.abs(dx):Infinity,ez=dz?h.z/Math.abs(dz):Infinity
+      const enter=Math.max(0,u-ex,v-ez),leave=Math.min(1,u+ex,v+ez)
+      if(leave-enter>1e-8)crossed.push({id,enter})
+    }
+    for(const p of crossed.sort((a,b)=>a.enter-b.enter))add(p.id)
+  }
+  add(next)
+}
+
 // Dilate the player's actual line in grid space. Use centre to centre
 // distances, so a motion event spanning a dozen cells cannot leave holes.
 export function sweptCells(frame:WorldFrame,trace:TouchIntent) {
@@ -207,12 +319,17 @@ export function sweptCells(frame:WorldFrame,trace:TouchIntent) {
   const line=[ref,...trace.path.filter(p=>p.kind==='basin' && p.id===ref.id)]
     .map(p=>b.cells[(p as typeof ref).cell]).filter(Boolean)
   if(!line.length) return []
-  const isOil=(contactAt(frame,ref)?.surface==='oil' && trace.art!=='push')
+  const surface=contactAt(frame,ref)?.surface
+  const isOil=surface==='oil' && trace.art!=='push'
   // A held point concentrates heat, a dragged path shares it over the wake.
   // This lets a small pool boil at one spot without heating an entire canal.
   if(!isOil && trace.art==='heat' && line.length===1) return [ref]
-  const radius=trace.art==='push'?0:isOil?.08+trace.strength*.21:
+  let radius=trace.art==='push'?0:isOil?.08+trace.strength*.21:
     Math.max(b.dx*.78,.125)+trace.strength*(line.length>1?.10:trace.art==='heat'?.11:.205)
+  // A first tap on free water spreads the same work into a thin flake.
+  // Keep concentrated repairs, narrow strokes and oil independently aimable.
+  if(surface==='water' && trace.art==='cold' && line.length===1)
+    radius=Math.max(radius,Math.min(b.dx,.2))
   const cells:{index:number;d:number;along:number}[]=[]
   b.cells.forEach((c,index)=>{
     if(!c.kg || isOil!==exposedOil(c) && trace.art!=='push') return
@@ -248,14 +365,36 @@ function gather(frame:WorldFrame,t:TouchIntent,hit:Hit) {
   return [ref]
 }
 
-type OpenPath=(from:Vec3,to:Vec3)=>boolean
+type OpenPath=(from:Vec3,to:Vec3,member?:boolean|'pair')=>boolean
+
+export function withinStroke(feet:Vec3,tip:Vec3,point:Vec3,reach:number,area:Terrain,exposed:OpenPath){
+  return horizontal(feet,point)<=reach && clearGround(tip,point,area) &&
+    sight(tip,point,0,area.walls)>=.999999 && exposed(tip,point)
+}
 
 // Both ends must be visible to the wand and to each other. This routine
 // is also used while drawing, so a failed connection dims before release.
 export function canLink(hit:Hit,end:Hit,feet:Vec3,tip:Vec3,reach:number,area:Terrain,open:OpenPath) {
   const body=hit.prop??end.prop
-  if(!body || body.flowing || !body.material || end.temperature===undefined || hit.temperature===undefined ||
+  if(end.temperature===undefined || hit.temperature===undefined ||
     Math.abs(hit.temperature-end.temperature)<.05 || horizontal(feet,end.point)>reach) return false
+  if(land(hit)&&land(end)){
+    const a=landPort(hit),b=landPort(end)
+    return (hit.ref.kind!==end.ref.kind||hit.ref.id!==end.ref.id)&&
+      Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z)<=8&&clearGround(tip,a,area)&&clearGround(tip,b,area)&&
+      clearGround(a,b,area)&&open(tip,a,true)&&open(tip,b,true)&&open(a,b,'pair')
+  }
+  const link=pair(hit,end)
+  if(link){
+    const {site,other}=link
+    if(!shoreHit(other)&&(!body?.material||body.flowing||body.role==='fixed'||body.role==='moving'))return false
+    const a=body?conductionPort(body):other.point,b=landPort(site)
+    const visible=(from:Vec3,to:Vec3,member=false)=>clearGround(from,to,area)&&
+      (member||sight(from,to,0,area.walls)>=.999999)&&open(from,to,member)
+    return Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z)<=8 && visible(tip,other.point)&&
+      visible(tip,b,site.surface==='member')&&visible(a,b,site.surface==='member')
+  }
+  if(!body || body.flowing || !body.material) return false
   if(end.surface==='body' && (!end.prop?.material || end.prop.role==='fixed' || end.prop.role==='moving')) return false
   const a=hit.prop && end.prop ? hit.point:conductionPort(body)
   const b=hit.prop?end.point:hit.point
@@ -269,22 +408,67 @@ export function deliverTouch(frame:WorldFrame,t:TouchCast,feet:Vec3,tip:Vec3,rea
   const hit=contactAt(frame,t.ref)
   const end=t.end && contactAt(frame,t.end)
   if(!hit || t.action!==actionFor(hit,t,end)) return
-  const {point:aim,prop}=hit
-  const visible=(point:Vec3)=>horizontal(feet,point)<=reach && clearGround(tip,point,area) &&
-    sight(tip,point,0,area.walls)>=.999999 && exposed(tip,point)
+  const aim=t.end?landPort(hit):t.action==='Draft'&&hit.port?hit.port:hit.point,prop=hit.prop
+  const visible=(point:Vec3)=>withinStroke(feet,tip,point,reach,area,exposed)
   if(horizontal(feet,aim)>reach || !clearGround(tip,aim,area)) return
   // Closed panels contain their own pivot. Their host check omits that
   // specific collider and retains every intervening wall.
-  if(t.ref.kind!=='panel' && !visible(aim)) return
-  const dir=unit(t.direction??vec3(aim.x-feet.x,0,aim.z-feet.z))
+  if(t.ref.kind!=='panel' && t.ref.kind!=='member' && !visible(aim)) return
+  const dir=strokeAxis(hit,feet,t.direction)
   const power=t.strength,m=t.amount
   const base={aim,target:prop?.handle,stroke:argument(aim,m)}
   switch(t.action) {
     case 'Turn': case 'Swing': return base
+    case 'Furrow':
+      return {...base,impulse:dir,check:h=>{h.quoteMatter!('furrow',[aim,dir,BigInt(m)])}}
+    case 'Plume': case 'Dew':
+      return {...base,check:h=>{h.quoteMatter!(t.action==='Dew'?'chill_air':'heat_air',[aim,BigInt(m)])}}
+    case 'Draft': {
+      const axis=t.direction??vec3(0,1,0),n=Math.max(1e-6,Math.hypot(axis.x,axis.y,axis.z))
+      const d=vec3(axis.x/n,axis.y/n,axis.z/n)
+      return {...base,impulse:d,check:h=>{h.quoteMatter!('draft_at',[aim,d,BigInt(m)])}}
+    }
+    case 'Stream':
+      return {...base,impulse:dir,check:h=>{h.quoteMatter!('drive_flow',[aim,dir,BigInt(m)])}}
+    case 'Gust':
+      return {...base,impulse:dir,check:h=>{h.quoteMatter!('gust_at',[aim,dir,BigInt(m)])}}
+    case 'Dry': case 'Smother': {
+      const command=t.action==='Dry'?'heat_land':'chill_land'
+      const targets=[hit]
+      if(t.ref.kind==='cover')for(const ref of t.path){
+        if(ref.kind!=='cover'||targets.length>=MAX_STROKE||targets.some(h=>h.ref.id===ref.id))continue
+        const f=contactAt(frame,ref)
+        if(f&&visible(f.point))targets.push(f)
+      }
+      const active=targets.filter(h=>command==='heat_land'||(h.temperature??20)>20)
+      if(!active.length)return
+      const stroke=active.map((h,i)=>({point:h.point,mana:Math.floor(m/active.length)+Number(i<m%active.length)}))
+      return {aim,stroke,check:host=>{
+        for(const s of stroke)host.quoteMatter!(command,[s.point,BigInt(s.mana)])
+      }}
+    }
     case 'Knock': return {...base,check:h=>{h.quoteMatter!('breach',[aim,BigInt(m)])}}
     case 'Warm': case 'Cool': {
       if(!prop || (t.action==='Cool' && (prop.thermalJ??0)<=0)) return
       return {...base,check:h=>{h.quoteMatter!(t.action==='Warm'?'heat':'chill',[prop.handle,BigInt(m)])}}
+    }
+    case 'LinkSurfaces': {
+      if(!end||!canLink(hit,end,feet,tip,reach,area,exposed))return
+      const finish=landPort(end)
+      return {aim,stroke:argument(finish,m),
+        check:h=>{h.quoteMatter!('conduct_surfaces',[aim,finish,BigInt(m)])}}
+    }
+    case 'LinkLand': case 'LinkShore': {
+      if(!end||!canLink(hit,end,feet,tip,reach,area,exposed))return
+      const {site,other}=pair(hit,end)!
+      const port=landPort(site)
+      if(other.prop){
+        const target=other.prop.handle
+        return {aim,target,stroke:argument(port,m),
+          check:h=>{h.quoteMatter!('conduct_land',[target,port,BigInt(m)])}}
+      }
+      return {aim:other.point,stroke:argument(port,m),
+        check:h=>{h.quoteMatter!('conduct_shore',[other.point,port,BigInt(m)])}}
     }
     case 'LinkWater': case 'LinkFuel': {
       const body=prop??end?.prop
@@ -324,6 +508,11 @@ export function deliverTouch(frame:WorldFrame,t:TouchCast,feet:Vec3,tip:Vec3,rea
       if(Math.abs(dot)<.08) return
       const j=(.67+8.7*power)*dot
       return {aim,stroke:argument(aim,m/32),impulse:vec3(j*normal.x,0,j*normal.z)}
+    }
+    case 'Shower': {
+      const shot=t.spray&&waterArc(frame,hit,t.spray)
+      if(!shot)return
+      return {...base,impulse:shot.v,check:h=>{h.quoteMatter!('spray_water',[aim,shot.v,BigInt(m)])}}
     }
     case 'Wave': {
       const c=frame.basins![t.ref.id].cells[(t.ref as Extract<Contact,{kind:'basin'}>).cell]

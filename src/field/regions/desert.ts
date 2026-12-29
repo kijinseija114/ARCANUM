@@ -1,10 +1,12 @@
+import {coverKey} from '../../contracts/outdoors'
 import {oasisRadius} from './shore'
 import { tint, type Masonry, type Point } from '../village/geometry'
 import { dice, tau } from '../village/paint'
 import { groundHeight } from './height'
 import type { RegionModel } from './types'
-import { band, boulder, cap, ring, site, tuft, type Palette } from './wildKit'
+import { band, boulder, cap, ring, scrubBeds, site, tuft, type Palette } from './wildKit'
 
+import {living,tree} from './living'
 const soil = (x: number, z: number) => groundHeight('desert', x, z)
 const sandstone: Palette = [0x974439, 0xc96639, 0xffbf64]
 const lapis = 0x19517d, turquoise = 0x29c9bc, gold = 0xffc04d, ivory = 0xffdc94
@@ -120,6 +122,7 @@ function horizon(m: Masonry) {
 
 function palm(m: Masonry, x: number, z: number, h: number, yaw: number, index: number) {
   m.frame(x, soil(x, z), z, yaw)
+  m.bind('palm'+index)
   const rand = dice(index + 733)
   const stem = (p: number): Point => [h * (.19 * p * p - .035 * p), h * p, h * .03 * Math.sin(5 * p)]
   const n = m.low ? 11 : 18
@@ -127,6 +130,7 @@ function palm(m: Masonry, x: number, z: number, h: number, yaw: number, index: n
     const r = h * (.052 - j / n * .028)
     m.beam(stem(j ? (j - .24) / n : -.076), stem((j + 1) / n), r, r * 1.21, 0x7d4034, 6, 0xe19a50)
   }
+  m.bind('palm'+index+'-leaves')
   const [u, v, w] = stem(1)
   const count = m.low ? 12 : 17, steps = m.low ? 7 : 12
   for (let i = 0; i < count; i++) {
@@ -256,21 +260,40 @@ function columns(m: Masonry) {
   })
 }
 
-function scrub(m: Masonry) {
-  m.frame()
-  const rand = dice(754)
+function thickets() {
+  const rand=dice(754)
+  const out:{x:number;z:number;h:number;brush:boolean}[]=[]
+  const pebbles:{x:number;z:number;r:number;i:number}[]=[]
   const banks = [[4.47, 5.41], [-3.97, 5.73], [-5.01, 4.88], [-4.51, 6.11],
     [3.85, 6.37], [5.63, 4.21], [4.51, 4.85], [-5.74, 4.66]]
-  for (let i = -banks.length; i < (m.low ? 181 : 290); i++) {
-    const [x, z] = i < 0 ? banks[-i - 1] : [rand() * 48 - 24, rand() * 48 - 24]
-    if (Math.min(Math.abs(x), Math.abs(z)) < 3.57 || Math.hypot(x, z) < 6 ||
-      Math.hypot((x + 9) / 5, (z + 9) / 3.6) < 1.18) continue
-    const y = soil(x, z)
-    if (i % 4) {
-      const r = .17 + .46 * rand()
-      boulder(m, [x, y, z], [r, r * .58, r * .74], sandstone, i)
-      boulder(m, [x + r, y - .015, z + .23], [r * .44, r * .29, r * .32], sandstone, i + 5)
-    } else {
+  const clear=(x:number,z:number)=>Math.min(Math.abs(x),Math.abs(z))<3.57||Math.hypot(x,z)<6||
+    Math.hypot((x+9)/5,(z+9)/3.6)<1.18
+  for (let i=-banks.length;i<251;i++) {
+    const [x,z]=i<0?banks[-i-1]:[rand()*48-24,rand()*48-24]
+    if(clear(x,z))continue
+    if(i%4)pebbles.push({x,z,r:.17+.46*rand(),i})
+    else out.push({x,z,h:1.06,brush:true})
+    for(let j=0;j<4;j++){
+      const u=x+rand()*1.45-.71,v=z+rand()*1.35-.65
+      if(!clear(u,v))out.push({x:u,z:v,h:.18+rand()*.48,brush:false})
+    }
+  }
+  return {out,pebbles}
+}
+const shrubs=thickets()
+function scrub(m:Masonry){
+  m.frame()
+  const rand=dice(951)
+  for(const {x,z,r,i} of shrubs.pebbles){
+    const y=soil(x,z)
+    boulder(m,[x,y,z],[r,r*.58,r*.74],sandstone,i)
+    boulder(m,[x+r,y-.015,z+.23],[r*.44,r*.29,r*.32],sandstone,i+5)
+  }
+  for(const {x,z,h,brush} of shrubs.out){
+    m.bind(coverKey(x,z))
+    const y=soil(x,z)
+    if(!brush)tuft(m,rand,[x,y,z],h,0x944b28,0xffdf71,m.low?5:9,.37)
+    else{
       tuft(m, rand, [x, y, z], .61, 0x155762, 0x7fd096, 18)
       for (let j = 0; j < 3; j++) {
         const u = x + rand() * .46 - .23, h = y + .41 + .47 * rand()
@@ -279,11 +302,8 @@ function scrub(m: Masonry) {
         m.beam([u, h + .19, z], [u, h + .27, z], .101, .021, 0xff6a21, 6, 0xffe24a)
       }
     }
-    for (let j = 0; j < 4; j++) {
-      const u = x + rand() * 1.45 - .71, v = z + rand() * 1.35 - .65
-      tuft(m, rand, [u, soil(u, v), v], .18 + rand() * .48, 0x944b28, 0xffdf71, m.low ? 6 : 9, .37)
-    }
   }
+  m.bind()
 }
 
 export const desert: RegionModel = {
@@ -293,7 +313,8 @@ export const desert: RegionModel = {
     autumn: { clear: 80, cloudy: 15, rain: 2, fog: 3, snow: 0 },
     winter: { clear: 73, cloudy: 18, rain: 4, fog: 5, snow: 0 },
   },
-  obstacles: [...rocks, ...pillars, ...palms.map(([x, z, h]) => site(x, z, h * .062, h * .062, h)),
+  outdoors:{radius:23,soil:'sand',beds:scrubBeds(shrubs.out,.026),members:palms.flatMap(([x,z,h],i)=>tree('palm'+i,x,z,h*1.16,soil(x,z),h*.062,.24,.74))},
+  obstacles: [...rocks, ...pillars, ...palms.map(([x, z, h]) => living(site(x, z, h * .062, h * .062, h))),
     ...[-1, 1].map(s => site(gate.x + s * Math.cos(gate.yaw) * gate.span,
       gate.z - s * Math.sin(gate.yaw) * gate.span, 1.84, 1.61, 7.3, gate.yaw)),
   ],
@@ -302,6 +323,7 @@ export const desert: RegionModel = {
     rocks.forEach(({ x, z, halfX: w, halfZ: d, height: h }, i) => mesa(m, x, z, w, d, h, i))
     oasis(m)
     palms.forEach(([x, z, h, yaw], i) => palm(m, x, z, h, yaw, i))
+    m.bind()
     temple(m)
     columns(m)
     scrub(m)

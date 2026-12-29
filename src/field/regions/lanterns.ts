@@ -1,4 +1,5 @@
 import * as T from 'three'
+import type { WorldFrame } from '../../contracts/world'
 import type { Halo } from '../village/geometry'
 
 // One instanced draw for all window glows and the pools under lanterns.
@@ -6,7 +7,9 @@ import type { Halo } from '../village/geometry'
 export function addLanterns(root: T.Group, lights: Halo[], clock: T.IUniform<number>, lamp: T.IUniform<number>) {
   if (!lights.length) return
   const offsets: number[] = [], colors: number[] = []
-  for (const { point, radius, color, pool } of lights) {
+  const sockets:{key:string;start:number;count:number;lit:boolean}[]=[]
+  for (const { point, radius, color, pool,support } of lights) {
+    if(support)sockets.push({key:support,start:offsets.length/4,count:pool>0?2:1,lit:true})
     const tint = new T.Color(color)
     offsets.push(...point, radius)
     colors.push(tint.r,tint.g,tint.b)
@@ -57,4 +60,17 @@ export function addLanterns(root: T.Group, lights: Halo[], clock: T.IUniform<num
   lightsMesh.frustumCulled = false
   lightsMesh.renderOrder = 1
   root.add(lightsMesh)
+  if(!sockets.length)return
+  // A broken window takes its glow and the matching pool of light with it.
+  const centres=geometry.getAttribute('centre')
+  return (_t:number,frame?:WorldFrame)=>{
+    for(const s of sockets){
+      const part=frame?.outdoors?.members.find(p=>p.key===s.key)
+      const lit=!part||!part.detached&&!part.broken&&part.strength>.2
+      if(lit===s.lit)continue
+      s.lit=lit
+      for(let j=s.start;j<s.start+s.count;j++)centres.setW(j,lit?offsets[j*4+3]:0)
+      centres.needsUpdate=true
+    }
+  }
 }

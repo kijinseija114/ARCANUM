@@ -27,6 +27,25 @@ export function cap(m: Masonry, rim: Point[], tip: Point, ink: Ink, lit = true) 
   }
 }
 
+// One inventory for overlapping clumps. A bare part of a cell has no
+// implied grass. Both geometry qualities use exactly the same roots.
+export function scrubBeds(spots:readonly {x:number;z:number;h:number;brush:boolean}[],waterRatio:number){
+  const patches=new Map<string,import('../../contracts/outdoors').FuelBed>()
+  for(const {x,z,h,brush} of spots){
+    if(Math.max(Math.abs(x),Math.abs(z))>=23)continue
+    const u=Math.floor(x),v=Math.floor(z),key=u+','+v,r=Math.max(.185,h*.54)
+    const b=patches.get(key)??{x0:u+1,x1:u,z0:v+1,z1:v,kind:'grass' as const,waterRatio}
+    b.x0=Math.max(u,Math.min(b.x0,x-r))
+    b.x1=Math.min(u+1,Math.max(b.x1,x+r))
+    b.z0=Math.max(v,Math.min(b.z0,z-r))
+    b.z1=Math.min(v+1,Math.max(b.z1,z+r))
+    b.height=Math.max(b.height??0,h)
+    if(brush)b.kind='brush'
+    patches.set(key,b)
+  }
+  return [...patches.values()]
+}
+
 export type Palette = readonly [Ink, Ink, Ink]
 
 // A broken silhouette for everything from mossy cobbles to blocks of ice.

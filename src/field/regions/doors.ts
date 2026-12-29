@@ -12,6 +12,8 @@ export interface Door extends Pose {
   kind: Chamber
   decor?: HomeStyle
   halfWidth: number
+  /** Local centres and widths of the two real street-facing lattices. */
+  windows?:readonly [{u:number;half:number},{u:number;half:number}]
 }
 export interface Room {
   door: Door

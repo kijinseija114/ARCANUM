@@ -4,9 +4,8 @@ import {batch,commit,reducedMotion,stamp} from '../rendering/shared'
 import type {Focus} from './hand'
 import {artTint} from './touchSpells'
 
-// Screen-sized ink at world coordinates. A broken outline invites a tap,
-// the inner arc measures charge, a chain of small lozenges previews the
-// cells touched by the stroke. These marks never stand in for a hit.
+// Screen-sized marks anchored to the simulation. The outer brackets seat
+// at the end of the dwell, independently of the inner power ring.
 const markerVertex=/* glsl */`
   varying vec2 q; varying vec3 tint; varying vec2 state;
   uniform vec2 px;
@@ -26,11 +25,45 @@ const markerFragment=/* glsl */`
     float alpha=0.;
     if(state.y<.5) {
       float d=abs(q.x)+abs(q.y);
-      alpha=1.-smoothstep(.3,.9,d);
-      c=mix(c,vec3(1.),.8*(1.-smoothstep(0.,.4,d)));
+      alpha=1.-smoothstep(.48,.94,d);
+      c=mix(mix(c,vec3(1.),.68*(1.-smoothstep(0.,.33,d))),vec3(.012,.024,.075),smoothstep(.28,.54,d));
     }else if(state.y<1.5){
       float diamond=abs(abs(q.x)+abs(q.y)-.52);
       alpha=(1.-smoothstep(.08,.23,diamond))*.75;
+    }else if(state.y>6.5){
+      // A failed release splits outwards. Leave the live cursor free.
+      vec2 p=abs(q);
+      float d=abs(r-.48-v*.4);
+      float cuts=smoothstep(.04,.16,abs(p.x-p.y));
+      float ink=(1.-smoothstep(.018,.08,d))*cuts;
+      float slash=(1.-smoothstep(.025,.108,abs(p.x-p.y)))*(1.-smoothstep(.22,.36,r));
+      c=mix(vec3(.056,.018,.045),vec3(1.,.65,.43),max(slash,ink));
+      alpha=max(slash,exp(-d*17.)*cuts)*(1.-smoothstep(.46,1.,v));
+    }else if(state.y>4.5){
+      vec2 p=abs(q);
+      float locked=step(5.5,state.y);
+      float seated=mix(v,1.,locked);
+      float radius=.84-.18*seated;
+      float d=abs(r-radius);
+      float gap=(1.-seated)*.24;
+      float crosscut=smoothstep(gap,gap+.046,min(p.x,p.y)+.06*locked);
+      float shell=(1.-smoothstep(.014,.014+width,d))*crosscut;
+      float tooth=abs(max(p.x,p.y)-radius)+min(p.x,p.y)*1.6;
+      float key=1.-smoothstep(.076,.131,tooth);
+      float phase=fract(a/6.2831853+1.);
+      float fill=locked*step(.001,v)*step(phase,v);
+      float power=(1.-smoothstep(.035,.035+width,abs(r-.49)))*fill;
+      float gem=1.-smoothstep(.042,.103,p.x+p.y);
+      float ink=max(max(shell,key),max(power,gem));
+      float shade=max(exp(-d*13.)*.86,exp(-r*8.));
+      vec3 core=mix(tint,vec3(1.,.99,.91),.37*shell+.87*key+gem);
+      c=mix(vec3(.02,.016,.044),core,ink);
+      alpha=max(shade,ink);
+      if(locked>.5 && v>.995){
+        float glint=1.-smoothstep(.013,.095,abs(r-.81)+min(p.x,p.y)*.53);
+        c+=vec3(1.,.88,.6)*glint;
+        alpha=max(alpha,glint);
+      }
     }else if(state.y>3.5){
       vec2 along=vec2(cos(v),sin(v));
       float across=abs(dot(q,vec2(-along.y,along.x)));
@@ -133,13 +166,26 @@ export function createWandView(scene:T.Scene) {
     const still=!!reducedMotion?.matches,age=time-flash.time
     px.value.set(2/width,2/height)
     uniforms.time.value=still?0:time
-    if(f?.point && f.hit) {
-      tint.setHex(Number.parseInt(artTint[f.art].slice(1),16))
-      const size=f.charging?26:17
-      stamp(mark,f.point,tint,size,f.strength,f.blocked && !f.end?3:2)
-      if(f.blocked && f.end) stamp(mark,f.end,tint,22,0,3)
-      if(f.charging && !f.blocked) {
-        for(const p of f.path) stamp(mark,p,tint,5,0,0)
+    if(f?.point) {
+      tint.set(f.spellTint??artTint[f.art])
+      const locked=f.settle===1
+      const size=f.finger?49:f.charging?29:17
+      const kind=!f.charging?2:locked?6:5
+      stamp(mark,f.point,tint,size,locked?f.strength:still?0:f.settle??0,f.blocked && !f.end?3:kind)
+      if(f.blocked && f.end) stamp(mark,f.end,tint,f.finger?38:22,0,3)
+      if(locked && !f.blocked) {
+        // A phone can project several columns into the space of one
+        // desktop mark. Leave water visible between the projected cells.
+        let dot=6
+        if(f.path.length>1) {
+          start.copy(f.path[0]).project(camera)
+          for(let i=1;i<f.path.length;i++) {
+            end.copy(f.path[i]).project(camera)
+            const gap=Math.hypot((start.x-end.x)*width,(start.y-end.y)*height)*.5
+            dot=Math.min(dot,Math.max(2.45,gap*.46))
+          }
+        }
+        for(const p of f.path) stamp(mark,p,tint,dot,0,0)
         if(f.flight) {
           f.flight.points.forEach((p,i)=>stamp(mark,p,tint,3.8-i*.12,0,0))
           if(f.flight.impact)stamp(mark,f.flight.impact,tint,14,0,1)
@@ -166,8 +212,9 @@ export function createWandView(scene:T.Scene) {
         line(tip,f.point,camera,uniforms.time.value,.034+f.strength*.044)
       }
     }
-    if(f?.deflected) stamp(mark,f.deflected,tint,25,0,3)
-    if(age>=0 && age<.32 && !still) {
+    if(f?.deflected) stamp(mark,f.deflected,tint,32,.32,7)
+    if(f?.rejected) stamp(mark,f.rejected.point,tint,36,still?.25:f.rejected.age,7)
+    if(age>=0 && age<.32 && !still && !f?.charging) {
       tint.copy(flash.tint)
       uniforms.gain.value=(1-age/.32)**2*1.55
       uniforms.travel.value=Math.min(1,age/.085)

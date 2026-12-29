@@ -4,12 +4,17 @@ import { awning, banner, buildingAtlas, gable, lantern, loft, plank, sign, slate
 import { Masonry, tint } from './geometry'
 import type { Patch, Point } from './geometry'
 import { houses, lanterns, stalls } from './map'
+import type { WorldFrame } from '../../contracts/world'
+import { grove,shopEave } from './grove'
+import { bindLivingMesh } from '../regions/livingMesh'
 import { dice } from './paint'
+import { buildDryingHouse } from './dryingHouse'
+import { addGarlands } from './flags'
 
 const oak = 0x89505a, dark = 0x42283e, gold = 0xffba6a, edge = 0x38334f
 const colors = [0x709fd8, 0xc56b85, 0x7e9fd4, 0x69c9aa, 0xc87988, 0xac92d0, 0x81a9cf]
 const sides = [-1, 1]
-export type Glow = [Point, number]
+export type Glow = [Point, number, string?]
 
 function paperLamp(m: Masonry, x: number, y: number, z: number, k: number, glows: Glow[]) {
   const a = .156 * k, b = .254 * k
@@ -21,7 +26,7 @@ function paperLamp(m: Masonry, x: number, y: number, z: number, k: number, glows
   }
   for (const s of sides) m.box(x, y + b * s, z, a * 1.78, .054 * k, a * 1.78, dark)
   m.beam([x, y - b, z], [x, y - b - .24 * k, z], .018 * k, .038 * k, 0xd93642, 4)
-  glows.push([m.point(x, y, z), 1.73 * k])
+  glows.push([m.point(x, y, z), 1.73 * k,m.support])
 }
 
 // A gabled tiled roof is swept along two curves. Both the eaves and the
@@ -83,16 +88,20 @@ function restaurant(m: Masonry, i: number, glows: Glow[]) {
   const { x, z, yaw, halfX, halfZ, height } = houses[i]
   const w = halfX - .13, d = halfZ - .13
   const turned = [0, 3, 7, 10, 12].includes(i)
-  const upper = height > 6.2, eave = upper ? 4.64 + .17 * (i % 3) : 3.32
+  const upper = height > 6.2, eave = shopEave(i),key='shop'+i
   const h = height - eave - .47, tile = colors[i % colors.length]
   m.frame(x, 0, z, yaw)
+  m.bind(key+'-base')
   m.box(0, .17, 0, w * 2 + .21, .34, d * 2 + .21, 0xffffff, stone)
+  m.bind(key+'-roof')
   m.box(0, 2.63, 0, w * 2 + .31, .18, d * 2 + .31, oak)
   if (upper) m.box(0, eave - .07, 0, w * 2 + .5, .19, d * 2 + .5, dark)
   for (const a of sides) for (const b of sides) {
+    m.bind(key+(b>0?'-0':'-2'))
     m.box(w * a, eave * .5, d * b, .2, eave, .2, oak)
     m.box(w * a, .32, d * b, .26, .52, .26, edge)
   }
+  m.bind(key+'-roof')
   if (turned) m.frame(x, 0, z, yaw + Math.PI / 2)
   roof(m, (turned ? d : w) + .66, (turned ? w : d) + .66, eave, h, tile)
   m.frame(x, 0, z, yaw)
@@ -106,6 +115,7 @@ function restaurant(m: Masonry, i: number, glows: Glow[]) {
     const azimuth = yaw + face * Math.PI / 2
     const light = .76 + .32 * Math.max(0, -Math.sin(azimuth) * .66 - Math.cos(azimuth) * .55)
     const style = front ? i % 3 : 3
+    m.bind(key+'-'+face)
     m.frame(x, 0, z, azimuth)
     m.panel(0, .29, b, 2 * a, 2.32, tint(0xd7c7ff, light * .5), wall(style), tint(0xffe5d3, light * 1.55))
     if (upper) {
@@ -113,6 +123,7 @@ function restaurant(m: Masonry, i: number, glows: Glow[]) {
     } else {
       m.panel(0, 2.68, b, 2 * a, eave - 2.65, 0x856075, plank)
     }
+    m.bind(key+'-roof')
     if (gabled) {
       // Trim the triangular gable texture to the curved roofline.
       const tileMap = (i + face) % 3 === 1 ? loft : gable
@@ -134,6 +145,7 @@ function restaurant(m: Masonry, i: number, glows: Glow[]) {
       }
       if (front && upper) dormer(m, b, eave, h, tile)
     }
+    m.bind(key+'-'+face)
     m.quad([-a - .28, 2.61, b + .42], [a + .28, 2.61, b + .42], [a + .28, 2.91, b - .05], [-a - .28, 2.91, b - .05], tile, slate)
     m.box(0, 2.57, b + .37, 2 * a + .59, .11, .17, dark)
     if (front || (face === 1 && i < 4)) {
@@ -179,18 +191,23 @@ function bazaar(m: Masonry, glows: Glow[]) {
   const rand = dice(44)
   stalls.forEach(({ x, z, yaw, halfX: w, halfZ: d }, i) => {
     m.frame(x, 0, z, yaw)
+    const key='stall'+i
+    m.bind(key)
     const canopy = i % 2 ? 0x9efaf5 : 0xffbfac
     m.box(0, .46, 0, 2 * w, .91, 2 * d, 0x974d4b, plank)
     m.box(0, .94, 0, 2 * w + .1, .096, d * 2 + .085, oak)
     m.panel(0, .98, -d + .056, 2 * w, 1.31, 0xffd3b7, stall)
     m.panel(0, .98, -d + .045, 2 * w, 1.31, 0x743e49, plank)
     for (const s of sides) {
+      m.bind(key+'-'+s)
       m.box(w * s, 1.29, -d + .05, .11, 2.59, .12, oak)
       m.box(w * s, 1.09, d - .08, .105, 2.2, .105, oak)
+      m.bind(key+'-roof')
       m.quad([-w - .19, 2.22, s * (d + .19)], [w + .19, 2.22, s * (d + .19)], [w + .19, 2.83, 0], [-w - .19, 2.83, 0], canopy, awning)
       m.panel(0, 2.035, s * (d + .19), 2 * w + .38, .19, canopy, awning)
       paperLamp(m, (w - .21) * s, 1.8, d + .01, .87, glows)
     }
+    m.bind(key)
     for (let j = -1; j < 2; j++) {
       const u = w * j * .62
       m.box(u, 1.06, d * .36, w * .56, .19, .61, 0xb87757, plank)
@@ -204,6 +221,7 @@ function bazaar(m: Masonry, glows: Glow[]) {
 }
 
 function post(m: Masonry, glows: Glow[], x: number, z: number, i: number) {
+  m.bind('lamp'+i)
   m.frame(x, 0, z, Math.atan2(-x, -z))
   m.box(0, .17, 0, .44, .34, .44, 0xaea0b3, stone)
   m.box(0, 1.65, 0, .153, 2.84, .153, oak)
@@ -221,29 +239,14 @@ function post(m: Masonry, glows: Glow[], x: number, z: number, i: number) {
   }
 }
 
-// Short runs of festival flags over the side alleys. The centre line of
-// the square remains clear for the tall light columns in the last trial.
-function garland(m: Masonry, a: Point, b: Point) {
-  const at = (u: number, y = 0): Point => [
-    a[0] + (b[0] - a[0]) * u,
-    a[1] + (b[1] - a[1]) * u - 1.85 * u * (1 - u) + y,
-    a[2] + (b[2] - a[2]) * u,
-  ]
-  const colors = [0xfaba6f, 0xc45768, 0x769fb3, 0xe59188]
-  for (let j = 0; j < 8; j++) {
-    const u = j / 8, v = (j + 1) / 8
-    m.quad(at(u, -.021), at(v, -.021), at(v), at(u), 0x493445)
-    const end = at((u + v) * .5, -.39)
-    m.quad(end, end, at(v - .019), at(u + .019), colors[j % 4])
-  }
-}
-
-function corner(m: Masonry, i: number, side: number): Point {
-  const { x, z, halfX, halfZ, yaw } = houses[i]
-  m.frame(x, 0, z, yaw)
-  const p = m.point(side * (halfX - .14), 4.25, halfZ - .11)
+// Same authored eaves, wall spans and texture coordinates from across
+// the river. No independent copy of those members in the simulation.
+export function buildVillageVerge(m:Masonry,visible:(x:number,z:number)=>boolean){
+  const glows:Glow[]=[]
+  houses.forEach(({x,z},i)=>{if(visible(x,z))restaurant(m,i,glows)})
+  lanterns.forEach(([x,z],i)=>{if(visible(x,z))post(m,glows,x,z,i)})
+  m.bind()
   m.frame()
-  return p
 }
 
 export function addVillageShops(parent: T.Group, glows: Glow[], low: boolean, light: Daylight) {
@@ -287,15 +290,22 @@ export function addVillageShops(parent: T.Group, glows: Glow[], low: boolean, li
     `,
   })
   const m = new Masonry(low)
+  const update:((t:number,frame?:WorldFrame)=>void)[]=[]
+  const batch=()=>{
+    const g=m.add(parent,material)
+    g.computeVertexNormals()
+    const bind=bindLivingMesh(g,grove)
+    if(bind)update.push(bind)
+  }
   for (let i = 0; i < houses.length; i++) {
     restaurant(m, i, glows)
-    m.add(parent, material).computeVertexNormals()
+    batch()
   }
+  buildDryingHouse(m)
   bazaar(m, glows)
   lanterns.forEach(([x, z], i) => post(m, glows, x, z, i))
-  garland(m, corner(m, 0, 1), corner(m, 2, -1))
-  garland(m, corner(m, 1, -1), corner(m, 3, 1))
-  garland(m, corner(m, 0, -1), [stalls[2].x, 2.82, stalls[2].z])
-  garland(m, corner(m, 1, 1), [stalls[1].x, 2.82, stalls[1].z])
-  m.add(parent, material).computeVertexNormals()
+  m.bind()
+  batch()
+  update.push(addGarlands(parent,material))
+  return (t:number,frame?:WorldFrame)=>{for(const paint of update)paint(t,frame)}
 }

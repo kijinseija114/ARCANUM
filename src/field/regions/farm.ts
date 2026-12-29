@@ -1,14 +1,21 @@
+import { vec3 } from '../../contracts/values'
+import { coverKey, windExposure } from '../../contracts/outdoors'
 import { type Masonry, type Point, tint } from '../village/geometry'
 import type { Obstacle } from '../village/map'
 import { dice, tau } from '../village/paint'
 import type { RegionModel } from './types'
 import {farmWell as well,wellPosts,wellStones} from './shore'
+import {groundHeight} from './height'
+import {living,member,tree,walls} from './living'
 import {WindRotor} from '../village/breeze'
 
 const timber = 0x593344, cedar = 0xa45e43, brass = 0xffbc58, jade = 0x327072
 const signs = [-1, 1]
 const mill = { x: -9.6, z: -18.25, halfX: 2.13, halfZ: 2.13, height: 10.3, yaw: .26 }
 const axle = { height: 6.46, reach: 2.96 }
+const stone=member('mill-base','masonry',{...mill,height:3.68})
+const loft=member('mill-loft','wall',{...mill,halfX:1.65,halfZ:1.65,height:2.78},3.68)
+const millHead=member('mill-cap','roof',{...mill,halfX:1.74,halfZ:1.74,height:mill.height-axle.height},axle.height)
 const cottages = [
   { x: 9.4, z: -16.6, halfX: 3.14, halfZ: 2.69, height: 6.72, yaw: -.72 },
   { x: -14, z: 15.8, halfX: 2.63, halfZ: 2.34, height: 5.8, yaw: 2.61 },
@@ -32,10 +39,13 @@ const fences: Obstacle[] = plots.flatMap(([left, right, back, front], i) => {
   const inward = left < 0 ? 1 : -1
   const x = (left < 0 ? right : left) + inward * .5
   const z = i < 2 ? back + 3 : front - 3
+  // The long run owns the corner post. End the return rail at its face
+  // so a broken fence has no buried overlap to kick the two pieces apart.
+  const span=(right-left)*.31
   return [
     { x, z, halfX: 3.08, halfZ: .09, height: 1.14, yaw: Math.PI / 2 },
-    { x: x - inward * (right - left) * .31, z: i < 2 ? back : front,
-      halfX: (right - left) * .31 + .08, halfZ: .09, height: 1.14, yaw: 0 },
+    { x: x - inward * (span+.085), z: i < 2 ? back : front,
+      halfX: span-.005, halfZ: .09, height: 1.14, yaw: 0 },
   ]
 })
 
@@ -53,10 +63,14 @@ function windmill(m: Masonry) {
   m.frame(mill.x, 0, mill.z, mill.yaw)
   const ring = (y: number, r: number, h: number, end: number, ink: number, top = ink) =>
     m.beam([0, y, 0], [0, y + h, 0], r, end, ink, 10, top)
+  m.bind(stone.key)
   ring(0, 2.23, .88, 2.14, 0x59424b, 0xad7761)
   ring(.87, 2.18, .13, 2.15, 0xe8ac75)
-  ring(.99, 2.1, 5.95, 1.36, 0xd59369, 0xffebbf)
+  ring(.99, 2.1, 2.69, 1.765, 0xd59369, 0xeab78d)
   ring(2.52, 1.955, .13, 1.93, cedar)
+  m.bind(loft.key)
+  ring(3.68, 1.765, 2.78, 1.42, 0xeab78d, 0xffebbf)
+  m.bind(millHead.key)
   ring(6.46, 1.5, .32, 1.72, timber, cedar)
   ring(6.77, 1.73, .13, 1.79, brass)
   ring(6.89, 1.97, .2, 1.72, 0x1b3848, jade)
@@ -71,9 +85,11 @@ function windmill(m: Masonry) {
 
   // The gallery follows the ten facets of the tapered tower. The windows
   // lean with the plaster so their lower edges do not sink into the wall.
+  m.bind(loft.key)
   ring(3.68, 1.74, .21, 2.56, timber, cedar)
   ring(3.88, 2.56, .08, 2.56, brass)
   for (let i = 0; i < 10; i++) {
+    m.bind(loft.key)
     m.frame(mill.x, 0, mill.z, mill.yaw + i * tau / 10)
     for (const side of signs) {
       m.beam([side * .75, 3.95, 2.3], [side * .75, 4.64, 2.3], .055, .048, timber, 4)
@@ -82,6 +98,7 @@ function windmill(m: Masonry) {
     for (const h of [4.16, 4.61]) m.box(0, h, 2.3, 1.58, .075, .07, h > 4.5 ? cedar : timber)
     if (i % 2 !== 0) continue
     for (const y of [.1, 4.79]) {
+      m.bind(y<1?stone.key:loft.key)
       const door = i === 0 && y < 1
       const base = door ? y : Math.max(1.34, y), h = door ? 2.18 : 1.09, w = door ? .56 : .305
       const z = (v: number) => (2.225 - .124 * v) * .951 + (door ? .07 : .03)
@@ -98,7 +115,9 @@ function windmill(m: Masonry) {
   }
 
   m.frame(mill.x, 0, mill.z, mill.yaw)
+  m.bind(millHead.key)
   m.beam([0, axle.height, 1.15], [0, axle.height, axle.reach + .15], .34, .24, timber, 10)
+  m.bind()
 }
 
 // Keep the bowed canvas in front of the balcony through a full revolution.
@@ -133,7 +152,9 @@ function cottage(m: Masonry, site: typeof cottages[number], roof: number) {
   const roofAt = (u: number) => height - (height - eave + .25) * (1.25 * u - .25 * u * u)
   const random = dice(Math.floor(210 + x * 147))
   m.frame(x, 0, z, yaw)
-  m.box(0, .22, 0, w * 2 + .21, .45, d * 2 + .21, 0x926157)
+  const key='cottage'+cottages.indexOf(site)
+  m.box(0, .021, 0, w * 2 + .21, .055, d * 2 + .21, 0x926157)
+  m.bind(key+'-roof')
   m.box(0, eave - .18, 0, w * 2 + .37, .21, d * 2 + .37, timber)
   m.box(w * .57, height - 1.15, -d * .61, .65, 2.65, .69, 0xc67a57)
   m.box(w * .57, height + .16, -d * .61, .81, .23, .81, timber)
@@ -162,9 +183,11 @@ function cottage(m: Masonry, site: typeof cottages[number], roof: number) {
   }
   m.beam([0, height, -d - .58], [0, height, d + .58], .176, .176, timber, 7)
   for (let face = 0; face < 4; face++) {
+    m.bind(key+'-'+face)
     m.frame(x, 0, z, yaw + face * Math.PI / 2)
     const gable = face % 2 === 0, a = gable ? w : d, b = gable ? d : w
     const wallTop = gable ? eave - .17 : roofAt(w / (w + .59))
+    m.box(0,.205,b,2*a,.414,.18,0x926157)
     m.panel(0, .39, b, a * 2, wallTop - .39, 0xb57757, undefined, 0xffddb1)
     m.box(0, .49, b, a * 2, .12, .15, timber)
     m.box(a, eave / 2, b, .21, eave, .21, cedar)
@@ -217,6 +240,7 @@ function cottage(m: Masonry, site: typeof cottages[number], roof: number) {
       m.quad([l + .035, 2.46, b + .94], [r - .035, 2.46, b + .94], [r, 2.65, b + .94], [l, 2.65, b + .94], color)
     }
   }
+  m.bind()
 }
 
 function farmyard(m: Masonry) {
@@ -235,7 +259,8 @@ function farmyard(m: Masonry) {
   m.beam([-1.29, 2.13, 0], [1.29, 2.13, 0], .121, .121, cedar, 8)
   m.beam([0, 2.13, 0], [0, .64, 0], .027, .027, brass)
   m.beam([0, .6, 0], [0, 1.04, 0], .21, .27, timber, 9, cedar)
-  for (const [x, z, yaw] of stacks) {
+  for (const [i,[x, z, yaw]] of stacks.entries()) {
+    m.bind('stack'+i)
     m.frame(x, 0, z, yaw)
     for (let j = -1; j <= 1; j++) {
       const a = j * .67, b = j === 0 ? 1.77 : .62
@@ -249,6 +274,7 @@ function farmyard(m: Masonry) {
       }
     }
   }
+  m.bind('watch')
   m.frame(scarecrow.x, 0, scarecrow.z, scarecrow.yaw)
   m.beam([0, 0, 0], [0, 2.2, 0], .097, .063, cedar)
   m.beam([0, .95, 0], [0, 1.72, 0], .41, .25, 0x225768, 8, 0x57ae9e)
@@ -266,46 +292,77 @@ function farmyard(m: Masonry) {
 }
 
 function wheat(m: Masonry) {
+  m.bind()
   const random = dice(749)
+  const planted=new Set<string>()
+  function earAt(x:number,root:number,z:number){
+    m.frame(0,heightAt(root,z))
+    const key=coverKey(root,z)
+    planted.add(key)
+    m.bind(key)
+    const wave = Math.cos(x * .82 + Math.sin(z * .94) * .9 + z * .64)
+    const h = .77 + .23 * random() + .097 * wave
+    // Scatter around an upright rest pose. The shared outdoor field
+    // supplies the prevailing lean, including a reversal under a gust.
+    const bend = .042 * wave + (random() - .5) * .112
+    const angle = random() * Math.PI, dx = Math.cos(angle) * .16, dz = Math.sin(angle) * .16
+    const leaf = random() < .29 ? 0xb3a731 : 0xe7a138
+    const grain = tint(random() < .49 ? 0xffcd45 : 0xffdf76, 1 + wave * .21)
+    const ear = root + bend, tip = ear + bend * .52
+    m.quad([root - .11, .04, z], [root + .09, .04, z], [ear + .024, h, z], [ear - .027, h, z], 0x80632a, undefined, leaf)
+    m.quad([root - dx, .06, z - dz], [root + dx, .06, z + dz],
+      [ear + dx * 1.28, h * .89, z + dz], [ear + dx, h * .69, z + dz * .77], 0x7f6a27, undefined, leaf)
+    m.quad([ear - .055, h * .88, z], [ear + .045, h * .89, z], [tip + .017, h + .173, z + dz * .48],
+      [tip - .027, h + .143, z + dz * .51], leaf, undefined, grain)
+    m.quad([ear, h * .86, z - .06], [ear, h * .92, z + .048],
+      [tip, h + .19, z + dz * .51 + .011], [tip, h + .156, z + dz * .51 - .018], grain, undefined, 0xffef97)
+    if (!m.low) {
+      m.quad([root - .08, .09, z], [root + .09, .09, z], [ear - .19, h * .85, z + .23], [ear - .28, h * .76, z + .21],
+        0x6a6725, undefined, leaf)
+      m.quad([ear - .057, h * .94, z], [ear + .057, h * .99, z], [tip + .079, h + .13, z + dz * .5],
+        [tip + .061, h + .123, z + dz * .48], grain, undefined, 0xffefb1)
+    }
+  }
   m.frame()
   for (const [left, right, back, front] of plots) {
     const rows = Math.round((right - left) / (m.low ? .45 : .35))
     const width = (right - left) / rows
     for (let j = 0; j < rows; j++) {
+      m.frame()
+      m.bind()
       const x = left + width * (j + .5)
       for (const s of signs) {
         const u = x + width * .5 * s
-        m.quad([u, .014, back], [u, .014, front], [x, .092, front], [x, .092, back], 0x875038, undefined, 0xcc8540)
+        const ridge=(x:number,z:number,y:number):Point=>[x,heightAt(x,z)+y,z]
+        // Align colour boundaries with the actual plant/soil cells. Keep
+        // the ridge rooted even when the stalks have burned to stubble.
+        for(let z:number=back;z<front;){
+          const end=Math.min(front,Math.floor(z)+1)
+          m.bind('furrow'+coverKey(x,z))
+          m.quad(ridge(u,z,.014),ridge(u,end,.014),ridge(x,end,.092),ridge(x,z,.092),0x875038,undefined,0xcc8540)
+          z=end
+        }
       }
       for (let z = back + random() * .25; z < front; z += (m.low ? .32 : .256) * (.81 + .38 * random())) {
         // Neighbouring ears bend together, but the heads catch the light
         // individually. The stems fade into a cooler olive at soil level.
         const root = x + width * (random() - .5) * .7
-        const wave = Math.cos(x * .82 + Math.sin(z * .94) * .9 + z * .64)
-        const h = .77 + .23 * random() + .097 * wave
-        const bend = .12 + .087 * wave + random() * .09
-        const angle = random() * Math.PI, dx = Math.cos(angle) * .16, dz = Math.sin(angle) * .16
-        const leaf = random() < .29 ? 0xb3a731 : 0xe7a138
-        const grain = tint(random() < .49 ? 0xffcd45 : 0xffdf76, 1 + wave * .21)
-        const ear = root + bend, tip = ear + bend * .52
-        m.quad([root - .11, .04, z], [root + .09, .04, z], [ear + .024, h, z], [ear - .027, h, z], 0x80632a, undefined, leaf)
-        m.quad([root - dx, .06, z - dz], [root + dx, .06, z + dz],
-          [ear + dx * 1.28, h * .89, z + dz], [ear + dx, h * .69, z + dz * .77], 0x7f6a27, undefined, leaf)
-        m.quad([ear - .055, h * .88, z], [ear + .045, h * .89, z], [tip + .017, h + .173, z + dz * .48],
-          [tip - .027, h + .143, z + dz * .51], leaf, undefined, grain)
-        m.quad([ear, h * .86, z - .06], [ear, h * .92, z + .048],
-          [tip, h + .19, z + dz * .51 + .011], [tip, h + .156, z + dz * .51 - .018], grain, undefined, 0xffef97)
-        if (!m.low) {
-          m.quad([root - .08, .09, z], [root + .09, .09, z], [ear - .19, h * .85, z + .23], [ear - .28, h * .76, z + .21],
-            0x6a6725, undefined, leaf)
-          m.quad([ear - .057, h * .94, z], [ear + .057, h * .99, z], [tip + .079, h + .13, z + dz * .5],
-            [tip + .061, h + .123, z + dz * .48], grain, undefined, 0xffefb1)
-        }
+        earAt(x,root,z)
       }
     }
   }
-  for (const { x, z, yaw, halfX } of fences) {
-    m.frame(x, 0, z, yaw)
+  // A few narrow geometric slivers fall between the irregular rows,
+  // particularly at the lower LOD. Keep those edges visible as well.
+  for(const [left,right,back,front] of plots){
+    for(let x=Math.floor(left);x<right;x++)for(let z=Math.floor(back);z<front;z++){
+      if(planted.has(coverKey(x,z)))continue
+      const root=.5*(Math.max(left,x)+Math.min(right,x+1))
+      earAt(root,root,.5*(Math.max(back,z)+Math.min(front,z+1)))
+    }
+  }
+  for (const [i,{x,z,yaw,halfX}] of fences.entries()) {
+    m.bind('rail'+i)
+    m.frame(x,heightAt(x,z),z,yaw)
     const n = Math.ceil(halfX / 1.1)
     for (let i = 0; i < n; i++) {
       const u = -halfX + i * halfX * 2 / n + .08
@@ -325,9 +382,12 @@ function wheat(m: Masonry) {
 function hedgerows(m: Masonry) {
   const random = dice(3621), leaves = dice(832), fruit = dice(285)
   m.frame()
-  for (const [x, z, h] of orchard) {
+  for (const [i,[x,z,h]] of orchard.entries()) {
+    m.bind('fruit'+i)
+    m.frame(0,heightAt(x,z))
     const fork: Point = [x + .14, h * .38, z]
     m.beam([x, 0, z], fork, .34, .171, timber, 7, cedar)
+    m.bind('fruit'+i+'-leaves')
     for (let j = 0; j < 8; j++) {
       const a = j * 2.4 + x, k = j / 8, r = h * (.185 - k * .06 + random() * .077)
       const u = x + (1 - k) * h * .29 * Math.sin(a), v = z + (1 - k) * h * .29 * Math.cos(a)
@@ -356,9 +416,13 @@ function hedgerows(m: Masonry) {
       }
     }
   }
+  m.bind()
+  m.frame()
   // Keep the approach to the eastern village gate and the northern road
   // free of foliage, including the lines of poplars beyond the walkable area.
   for (const s of signs) {
+    m.bind()
+    m.frame()
     const poplar = dice(1369 + s)
     for (let i = 0; i < 43; i++) {
       const depth = s * (25 + poplar() * 12), width = poplar() * 71 - 35
@@ -369,8 +433,11 @@ function hedgerows(m: Masonry) {
       m.beam([x, h * .38, z], [x, h, z], r, .05, 0x487958, 6, i % 3 ? 0x8ca448 : 0xd49a38)
     }
     for (let i = 0; i < (m.low ? 94 : 187); i++) {
-      const z = random() * 20 - 10
-      const x = (Math.max(4.02, Math.sqrt(Math.max(0, 5.31 ** 2 - z * z))) + random() * .87) * s
+      const sample=random()
+      const z = i<20 ? i-10+.14+.72*sample : sample*20-10
+      const x = (s>0?4.48+random()*.5:4.12+random()*.84)*s
+      m.bind(coverKey(x,z))
+      m.frame(0,heightAt(x,z))
       const h = .21 + random() * .34
       for (let j = 0; j < 4; j++) {
         const a = j * 2.4, u = x + h * .41 * Math.sin(a), v = z + h * .41 * Math.cos(a)
@@ -382,8 +449,27 @@ function hedgerows(m: Masonry) {
   }
 }
 
+const heightAt=(x:number,z:number)=>groundHeight('farm',x,z)
+const piles=stacks.map(([x,z,yaw])=>({x,z,yaw,halfX:1.32,halfZ:.72,height:2.36}))
 const rotors=new WeakMap<object,WindRotor>()
 export const farm: RegionModel = {
+  walkHeight:heightAt,
+  outdoors:{
+    radius:23,soil:'loam',
+    beds:[
+      ...plots.map(([x0,x1,z0,z1])=>({kind:'wheat' as const,x0,x1,z0,z1})),
+      {kind:'grass',x0:-5,x1:-4.1,z0:-10,z1:10},
+      {kind:'grass',x0:4.45,x1:5,z0:-10,z1:10},
+    ],
+    members:[
+      stone,loft,millHead,
+      ...cottages.flatMap((s,i)=>walls('cottage'+i,s,s.halfX-.17,s.halfZ-.17,s.height*.53)),
+      ...orchard.flatMap(([x,z,h],i)=>tree('fruit'+i,x,z,h,heightAt(x,z),.278)),
+      ...fences.map((f,i)=>({...member('rail'+i,'rail',f,heightAt(f.x,f.z)),clearance:.46-.118/2})),
+      ...piles.map((p,i)=>member('stack'+i,'straw',p)),
+      member('watch','post',scarecrow),
+    ],
+  },
   moving: [{
     pivot: {
       x: mill.x + axle.reach * Math.sin(mill.yaw), y: axle.height,
@@ -393,13 +479,30 @@ export const farm: RegionModel = {
     animate(mesh,seconds,frame) {
       let rotor=rotors.get(mesh)
       if(!rotor){rotor=new WindRotor();rotors.set(mesh,rotor)}
-      mesh.rotation.z=rotor.update(seconds,mill.yaw,frame?.wind)
+      const shaft=mesh.parent!,field=frame?.outdoors
+      const cap=field?.members.find(p=>p.key===millHead.key)
+      if(cap?.detached){
+        shaft.quaternion.copy(cap.rotation)
+        shaft.position.set(0,-millHead.half.y,axle.reach).applyQuaternion(shaft.quaternion).add(cap.center)
+      }else{
+        shaft.rotation.set(0,mill.yaw,0)
+        shaft.position.set(mill.x+axle.reach*Math.sin(mill.yaw),axle.height,mill.z+axle.reach*Math.cos(mill.yaw))
+      }
+      mesh.visible=!cap?.broken
+      const p=shaft.position
+      const column=field?.air.find(c=>Math.floor(c.x)===Math.floor(p.x)&&Math.floor(c.z)===Math.floor(p.z))
+      const v=frame?.wind,k=Math.max(0,Math.min(1,(9-p.y)/6))
+      const ratio=windExposure(field,p.x,p.z,p.y)
+      const local=v?vec3(v.x*ratio+(column?.gustX??0)*k,v.y,v.z*ratio+(column?.gustZ??0)*k):v
+      if(!cap?.detached||p.y>3.95)mesh.rotation.z=rotor.update(seconds,mill.yaw,cap?.detached?undefined:local)
+      const char=cap?.fuelFraction??1
+      const canvas=mesh.material as import('three').MeshBasicMaterial
+      canvas.color.setRGB(.12+.88*char,.065+.935*char,.08+.92*char)
     },
   }],
   obstacles: [
-    mill, ...cottages, ...wellStones, ...wellPosts, scarecrow, ...fences,
-    ...stacks.map(([x, z, yaw]) => ({ x, z, yaw, halfX: 1.32, halfZ: .72, height: 2.36 })),
-    ...orchard.map(([x, z, height]) => ({ x, z, height, halfX: .34, halfZ: .34 })),
+    living(mill),...wellStones,...wellPosts,...[...cottages,scarecrow,...fences,...piles].map(living),
+    ...orchard.map(([x,z,height])=>living({x,z,height,halfX:.34,halfZ:.34})),
   ],
   overhangs:[{x:well.x,z:well.z,yaw:well.yaw,halfX:1.58,halfZ:1.35,base:2.86,height:3.78}],
   build(m) {

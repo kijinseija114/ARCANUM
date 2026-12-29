@@ -1,10 +1,11 @@
-import type { Vec3 } from '../contracts'
+import { vec3, type Vec3 } from '../contracts'
 import type { ChaseCamera } from './camera'
 import type { Aim, Expedition } from './expedition'
-import { still, type WalkInput } from './motion'
+import { contactAt, selectContact } from './contact'
+import { clamp, sight, still, type Terrain, type WalkInput } from './motion'
 import type { Preview } from './relics'
 import { nearestStation, type Station } from './observations'
-import { FieldHand } from './hand'
+import { FieldHand, lockProgress, settleMs, type Focus } from './hand'
 import type { Art, TouchBook } from './touchSpells'
 
 export type Panel = 'atlas' | 'journey' | 'book' | 'help' | 'pause' | 'outfit' | 'calendar' | 'commission' | 'city'
@@ -13,9 +14,43 @@ const binds = new Set(['KeyW','KeyA','KeyS','KeyD','ArrowRight','ArrowLeft','Arr
   'ShiftLeft','ShiftRight','Space','KeyE','KeyF','KeyX','KeyC','KeyB','KeyM','KeyJ','KeyQ','KeyR',
   'F2','Escape','KeyV','KeyH','KeyI','KeyT','KeyG','KeyN','KeyZ','Digit1','Digit2','Digit3','Digit4','Digit5','Digit6'])
 
+const swipeDistance=(e:PointerEvent)=>e.pointerType==='touch'?9:5
+
+// A normal reach to the rim is a walk. Running needs a further,
+// sustained extension, independent of phone size and pixel density.
+export function villageStick(dx:number,dy:number,width:number):WalkInput {
+  const r=Math.hypot(dx,dy)
+  if(!width || r<width*.064)return still
+  const amount=clamp((r/width-.064)/.46,0,1)
+  return {right:dx/r*amount,forward:-dy/r*amount,run:r>width*1.15}
+}
+
+export function approachWall(input:WalkInput,feet:Vec3,yaw:number,area:Terrain):WalkInput {
+  const length=Math.hypot(input.right,input.forward)
+  if(!length)return input
+  const s=Math.sin(yaw),c=Math.cos(yaw)
+  const at=vec3(feet.x,feet.y+.67,feet.z)
+  const end=vec3(at.x+1.5*(c*input.right-s*input.forward)/length,at.y,
+    at.z-1.5*(s*input.right+c*input.forward)/length)
+  const fraction=sight(at,end,.26,area.walls)
+  if(fraction>=1)return input
+  // Reduce voluntary gait only. Ice, airborne motion and outside
+  // impulses still go through the ordinary movement solver.
+  const scale=Math.min(1,(.32+.9*fraction)/length)
+  return {right:input.right*scale,forward:input.forward*scale,run:false}
+}
+
+// Use device time, not just handler time. A slow frame can deliver the
+// first thumb movement after the charge animation has already filled.
+export function earlySwipe(ms:number,distance:number) {
+  return ms<settleMs && distance>5 || ms<300 && distance>=24
+}
+
 export class FieldInput {
   readonly hand?:FieldHand
-  get direct(){return this.hand?.enabled && !this.site && !this.inspecting && !this.panel?this.hand:undefined}
+  // The inspector is a lens on the same world. Only choosing a spell,
+  // placing a seal or opening a modal takes the current art out of hand.
+  get direct(){return this.hand?.enabled && !this.site && !this.panel?this.hand:undefined}
   panel?: Panel
   quiet = false
   inspecting?: Station
@@ -24,14 +59,23 @@ export class FieldInput {
   private target?: Aim
   private keys = new Set<string>()
   private stick: WalkInput = still
-  private drag?: { id: number; x: number; y: number; dragged: boolean }
+  private drag?: { id: number; x: number; y: number; dragged: boolean; start:number; orbit?:boolean; drawing?:boolean
+    staff?: { start:number; aim:Aim; finger:boolean } }
   private listeners = new AbortController()
   private stickId?: number
+  private stickNode?:HTMLElement
+  private extended?:number
   private stickReset?: () => void
 
   constructor(private canvas: HTMLCanvasElement, readonly rig: ChaseCamera, public game: Expedition,
     private sync: () => void, private restart: () => void, private interact?: () => void, book?:TouchBook) {
-    if(book && game.journey.chapter.id==='free') this.hand=new FieldHand(canvas,rig,game,book)
+    if(book && game.allowsHand) {
+      this.hand=new FieldHand(canvas,rig,game,book)
+      if(game.journey.chapter.id!=='free') {
+        this.hand.enabled=false
+        this.hand.art='cold'
+      }
+    }
     const options = { signal: this.listeners.signal }
     window.addEventListener('keydown', e => this.key(e), options)
     window.addEventListener('keyup', e => {
@@ -46,12 +90,12 @@ export class FieldInput {
     // A second mouse button changes the pointer's bitmask without firing
     // pointerdown again. Cancel the pending stroke before either release.
     canvas.addEventListener('mousedown',e=>{
-      if(this.hand?.held && e.button===2 && (e.buttons&1)) this.cancel()
+      if((this.hand?.held || this.drag?.staff) && e.button===2 && (e.buttons&1)) this.cancel()
     },options)
     canvas.addEventListener('wheel', e => {
       if (!this.panel && !e.ctrlKey) {
         e.preventDefault()
-        if(!this.hand?.held) rig.wheel(e.deltaY * (e.deltaMode === 1 ? 16 : 1))
+        if(!this.hand?.held && !this.drag?.staff) rig.wheel(e.deltaY * (e.deltaMode === 1 ? 16 : 1))
         this.target = undefined
       }
     }, { ...options, passive: false })
@@ -61,19 +105,37 @@ export class FieldInput {
       e.preventDefault()
       this.focus()
       canvas.setPointerCapture(e.pointerId)
-      this.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, dragged: false }
-      if(e.button===0) this.direct?.start(e)
+      this.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, dragged: false, start:e.timeStamp }
+      if(e.button===0 && !this.site) {
+        if(this.direct) this.direct.start(e)
+        else this.drag.staff={start:performance.now(),aim:this.pick(e,false),finger:e.pointerType==='touch'}
+      }
     }, options)
     canvas.addEventListener('pointermove', e => {
       if (this.panel) return
-      if(this.hand?.held && (e.buttons&3)===3) {this.cancel();return}
+      if((this.hand?.held || this.drag?.staff) && (e.buttons&3)===3) {this.cancel();return}
       const drag = this.drag
       if (drag && drag.id === e.pointerId) {
         const dx = e.clientX - drag.x, dy = e.clientY - drag.y
-        if (!drag.dragged && Math.hypot(dx, dy) < (e.pointerType === 'touch' ? 9 : 5)) return
-        if(!drag.dragged && this.direct?.drawing && !this.direct.keyboard) {this.direct.move(e);return}
+        const length=Math.hypot(dx,dy)
+        if(this.game.commons && e.pointerType==='touch' && !drag.drawing && earlySwipe(e.timeStamp-drag.start,length))
+          drag.orbit=true
+        if (!drag.dragged && length < swipeDistance(e)) return
+        if(!drag.orbit && !drag.dragged && this.direct?.drawing && !this.direct.keyboard) {
+          drag.drawing=true
+          this.direct.move(e)
+          return
+        }
+        if(!drag.orbit && drag.staff && lockProgress(drag.staff.start)===1) {
+          // Prepared spells keep their authored power and area. After
+          // the same dwell the gesture steers the aim, never the camera.
+          drag.drawing=true
+          this.target=drag.staff.aim=this.pick(e,false)
+          return
+        }
+        drag.staff=undefined
         if(!this.hand?.keyboard) this.hand?.clear()
-        rig.turn(dx, dy)
+        rig.turn(dx, dy,e.pointerType==='touch')
         drag.x = e.clientX
         drag.y = e.clientY
         drag.dragged = true
@@ -88,14 +150,27 @@ export class FieldInput {
     canvas.addEventListener('pointerleave', () => { this.target = undefined; this.hand?.away() }, options)
     canvas.addEventListener('pointerup', e => {
       if (this.drag?.id !== e.pointerId) return
-      const dragged = this.drag.dragged
+      const { dragged, x, y, staff, orbit, start, drawing } = this.drag
       this.drag = undefined
       if (dragged || this.panel) return
-      if (e.button === 2) { if(this.direct) this.art();else this.cancel(); return }
+      if (e.button === 2) { if(this.hand && !this.site) this.art();else this.cancel(); return }
       if (e.button !== 0) return
+      if(e.clientX<0 || e.clientX>innerWidth || e.clientY<0 || e.clientY>innerHeight) {
+        this.hand?.clear()
+        return
+      }
+      // A fast swipe can be coalesced into a single pointerup. Apply the
+      // same movement threshold as a live pointermove before committing.
+      const length=Math.hypot(e.clientX-x,e.clientY-y)
+      const swipe=orbit || this.game.commons && e.pointerType==='touch' && !drawing && earlySwipe(e.timeStamp-start,length)
+      if(length>=swipeDistance(e) && (swipe || !this.direct?.drawing && !(staff && lockProgress(staff.start)===1))) {
+        this.hand?.clear()
+        rig.turn(e.clientX-x,e.clientY-y,e.pointerType==='touch')
+        this.target=undefined
+        return
+      }
       if(this.direct) {
-        if(e.clientX<0 || e.clientX>innerWidth || e.clientY<0 || e.clientY>innerHeight) this.direct.clear()
-        else this.direct.finish(e)
+        this.direct.finish(e)
         this.sync()
         return
       }
@@ -104,7 +179,7 @@ export class FieldInput {
       else this.staff(aim)
     }, options)
     const abort=(e:PointerEvent)=>{
-      if (this.drag?.id === e.pointerId) { this.drag = undefined; this.hand?.clear() }
+      if (this.drag?.id === e.pointerId) this.clearAim()
     }
     canvas.addEventListener('lostpointercapture', abort, options)
     canvas.addEventListener('pointercancel', abort, options)
@@ -112,6 +187,16 @@ export class FieldInput {
   }
 
   get targetId() { return this.target?.propId }
+  get staffFocus():Focus|undefined {
+    const press=this.drag?.staff
+    if(!press || this.panel || this.site) return
+    const {game}=this
+    const hit=press.aim.contact && contactAt(game.frame,press.aim.contact)
+    const point=hit?.point??press.aim.point
+    return {art:'cold',spellTint:game.spell.tint,charging:true,hit,point:hit?.mark??point,
+      strength:0,path:[],settle:lockProgress(press.start),finger:press.finger,
+      blocked:!!(press.aim.contact && !hit || game.castError(false,point))}
+  }
   get preview(): Preview | undefined {
     if (!this.site) return
     const { spell } = this.game
@@ -120,10 +205,27 @@ export class FieldInput {
 
   focus() { this.canvas.focus({ preventScroll: true }) }
 
+  private get surfaceSpell() {
+    const g=this.game
+    return g.journey.chapter.id==='free' && g.frame.outdoors && g.spell.aimSurface
+  }
+
+  private surfaceAim(x:number,y:number,finger=false):Aim|undefined {
+    const g=this.game
+    const hit=selectContact(this.rig.camera,{x,y},g.frame,g.area,g.actor.position,g.stats.reach,
+      this.canvas.clientHeight,finger,true,undefined,this.rig.cutaway)
+    if(hit)return {point:hit.point,propId:hit.prop?.handle.id,contact:hit.ref}
+  }
+
   private pick(e: PointerEvent, ground: boolean) {
     const rect = this.canvas.getBoundingClientRect()
-    return this.rig.pick((e.clientX - rect.left) * 2 / rect.width - 1, 1 - (e.clientY - rect.top) * 2 / rect.height,
-      this.game.actor.position, this.game.frame, this.game.journey.landmarks(this.game.frame), ground, this.game.stats.reach)
+    const x=(e.clientX-rect.left)*2/rect.width-1, y=1-(e.clientY-rect.top)*2/rect.height
+    if(!ground && this.surfaceSpell) {
+      const aim=this.surfaceAim(x,y,e.pointerType==='touch')
+      if(aim)return aim
+    }
+    return this.rig.pick(x, y, this.game.actor.position, this.game.frame, this.game.journey.landmarks(this.game.frame),
+      ground, this.game.stats.reach)
   }
 
   private key(e: KeyboardEvent) {
@@ -139,8 +241,11 @@ export class FieldInput {
     switch (e.code) {
       case 'Space': if(this.direct) this.direct.start(); else this.staff(); break
       case 'KeyZ': this.art();break
-      case 'KeyE': this.ground(); break
-      case 'KeyF': this.inscribe(); break
+      case 'KeyE':case 'KeyF':
+        if(!this.inspecting && !this.game.prepared.length && this.direct?.nearby()) this.sync()
+        else if(e.code==='KeyE')this.ground()
+        else this.inscribe()
+        break
       case 'KeyQ': this.ground(true); break
       case 'KeyX': this.dispel(); break
       case 'KeyC': this.centre(); break
@@ -156,7 +261,7 @@ export class FieldInput {
       case 'KeyR': this.restart(); break
       case 'F2': this.toggleHud(); break
       case 'Escape':
-        if (this.site || this.hand?.held) this.cancel()
+        if (this.site || this.hand?.held || this.drag?.staff) this.cancel()
         else if (this.quiet) this.toggleHud()
         else if (this.backToStation) this.backToStation()
         else if (this.inspecting) this.inspect()
@@ -166,10 +271,16 @@ export class FieldInput {
 
   walk(): WalkInput {
     const hit = (a: string, b: string) => Number(this.keys.has(a) || this.keys.has(b))
+    let stick=this.stick
+    if(this.game.commons && this.stickNode) {
+      stick=approachWall(stick,this.game.actor.position,this.rig.yaw,this.game.area)
+      if(stick.run && (this.extended===undefined || performance.now()-this.extended<320))stick={...stick,run:false}
+      if(this.stickNode.hasAttribute('data-running')!==stick.run)this.stickNode.toggleAttribute('data-running',stick.run)
+    }
     return {
-      right: hit('KeyD', 'ArrowRight') - hit('KeyA', 'ArrowLeft') + this.stick.right,
-      forward: hit('KeyW', 'ArrowUp') - hit('KeyS', 'ArrowDown') + this.stick.forward,
-      run: this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.stick.run,
+      right: hit('KeyD', 'ArrowRight') - hit('KeyA', 'ArrowLeft') + stick.right,
+      forward: hit('KeyW', 'ArrowUp') - hit('KeyS', 'ArrowDown') + stick.forward,
+      run: this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || stick.run,
     }
   }
 
@@ -178,10 +289,12 @@ export class FieldInput {
     if (e.type === 'pointerdown') {
       if (this.stickId !== undefined) return
       this.stickId = e.pointerId
+      this.stickNode=node
       node.setPointerCapture(e.pointerId)
       this.stickReset = () => {
         node.style.removeProperty('--joy-x')
         node.style.removeProperty('--joy-y')
+        node.removeAttribute('data-running')
       }
     }
     if (e.pointerId !== this.stickId) return
@@ -194,24 +307,53 @@ export class FieldInput {
     const max = rect.width * .34
     const r = Math.max(max, Math.hypot(dx, dy))
     const x = dx / r, y = dy / r, length = Math.hypot(x, y)
-    this.stick = length > .14 ? { right: x, forward: -y, run: length > .86 } : still
+    this.stick = this.game.commons?villageStick(dx,dy,rect.width):
+      length > .14 ? { right: x, forward: -y, run: length > .86 } : still
+    if(this.stick.run)this.extended??=performance.now()
+    else this.extended=undefined
     node.style.setProperty('--joy-x', x * max + 'px')
     node.style.setProperty('--joy-y', y * max + 'px')
   }
 
+  // Keep held movement across a continuous border. Cast and camera
+  // gestures belong to their original scene and are never replayed.
+  leaveOnFoot(){
+    const keys=[...this.keys].filter(k=>/^(Key[WASD]|Arrow(Up|Left|Right|Down)|Shift(Left|Right))$/.test(k))
+    const {stick,stickId,stickNode,stickReset,extended}=this
+    this.stickReset=undefined
+    return (to:FieldInput)=>{
+      for(const k of keys)to.keys.add(k)
+      if(stickId!==undefined&&stickNode?.hasPointerCapture(stickId)){
+        to.stick=stick
+        to.stickId=stickId
+        to.stickNode=stickNode
+        to.stickReset=stickReset
+        to.extended=extended
+      }else stickReset?.()
+    }
+  }
+
   private releaseStick() {
     this.stickId = undefined
+    this.stickNode=undefined
+    this.extended=undefined
     this.stick = still
     this.stickReset?.()
     this.stickReset = undefined
   }
 
-  private clear() {
+  // A second finger can change the selected action or inspect a station
+  // while the first steers the traveller. Only abandon the uncommitted aim.
+  clearAim() {
     this.hand?.clear()
-    this.keys.clear()
-    this.releaseStick()
     this.drag = undefined
     this.target = undefined
+  }
+
+  private clear() {
+    this.clearAim()
+    this.keys.clear()
+    this.releaseStick()
   }
 
   open(panel?: Panel) {
@@ -224,8 +366,7 @@ export class FieldInput {
   }
 
   inspect(target?: Station) {
-    this.hand?.clear()
-    this.drag=undefined
+    this.clearAim()
     this.inspecting = target ?? (this.inspecting && !this.quiet ? undefined : nearestStation(this.game.actor.position))
     this.quiet = false
     if (!target) this.focus()
@@ -244,13 +385,9 @@ export class FieldInput {
   }
 
   centre() {
-    this.rig.reset()
-    if(this.game.commons) {
-      this.rig.distance=5.4
-      this.rig.pitch=.318
-    }
-    this.hand?.clear()
-    this.target = undefined
+    this.rig.reset(!!this.inspecting)
+    this.rig.frameVillage(this.game.journey.chapter.id,this.game.commons)
+    this.clearAim()
     this.focus()
   }
 
@@ -261,8 +398,7 @@ export class FieldInput {
   }
 
   cancel() {
-    this.hand?.clear()
-    this.drag=undefined
+    this.clearAim()
     this.site = undefined
     this.game.notice = undefined
     this.sync()
@@ -271,6 +407,7 @@ export class FieldInput {
 
   staff(aim?: Aim) {
     if (this.site) { this.ground(); return }
+    if (!aim && this.surfaceSpell) aim = this.target?.contact ? this.target : this.surfaceAim(0,0)
     this.game.cast(false, aim ?? this.game.autoAim(this.rig.yaw, false))
     this.focus()
     this.sync()
@@ -278,22 +415,19 @@ export class FieldInput {
 
   art(art?:Art) {
     if(!this.hand || this.panel) return
-    this.site=this.inspecting=this.target=this.drag=undefined
+    this.site=this.target=this.drag=undefined
     this.hand.select(art)
     this.focus()
     this.sync()
   }
 
   spellMode() {
-    if(!this.hand) return
-    this.hand.clear()
-    this.hand.enabled=false
-    this.drag=undefined
+    this.clearAim()
+    if(this.hand) this.hand.enabled=false
   }
 
   ground(feet = false) {
-    this.hand?.clear()
-    this.drag=undefined
+    this.clearAim()
     this.inspecting = undefined
     if (feet) this.site = this.game.actor.position
     if (!this.site) {
@@ -305,8 +439,7 @@ export class FieldInput {
   }
 
   inscribe() {
-    this.hand?.clear()
-    this.drag=undefined
+    this.clearAim()
     this.inspecting = undefined
     if (this.site) {
       if (this.game.cast(true, { point: this.site }, true)) this.site = undefined
@@ -319,8 +452,7 @@ export class FieldInput {
   }
 
   dispel() {
-    this.hand?.clear()
-    this.drag=undefined
+    this.clearAim()
     this.game.dispel()
     this.game.inform('法术与地面法阵已解除。', 1.2)
     this.site = undefined

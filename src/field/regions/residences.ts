@@ -97,8 +97,9 @@ function house(m: Masonry, plot: Courtyard) {
     m.panel(u, .35, d + .041, .61, 2.03, lacquer, undefined, wood)
     lattice(m, u, 1.17, d + .063, .594, 1.15, true, wood)
     m.panel(door + s * .1, 1.05, d + .081, .068, .084, 0xffc359)
-    const span = w - s * door - .95
-    const centre = door + s * (.81 + span / 2)
+    const pane=plot.door.windows![s<0?0:1]
+    const span = 2*pane.half+.16
+    const centre = door + pane.u
     lattice(m, centre, 1.01, d + .024, span - .16, 1.34, s === 1 || tile !== 'dusk', wood)
     m.box(centre, .967, d + .088, span - .09, .104, .19, wood)
     m.box(door + s * .773, 1.51, d + .08, .105, 2.48, .141, wood)
@@ -162,7 +163,8 @@ function row(plots: readonly Courtyard[]): RegionModel {
     overhangs: plots.flatMap(plot => {
       const { x,z,yaw,halfX,halfZ,loft,height } = plot
       const eaves = { x,z,yaw,halfX:halfX+.56,halfZ:halfZ+.67,base:loft ? 5.2 : 2.76,height }
-      const face = { ...localPoint(plot,0,halfZ+.25),halfX,halfZ:.4,base:2.08,height:loft ? 3.9 : 3.22 }
+      // Keep the whole lit lattice pickable up to its actual lintel.
+      const face = { ...localPoint(plot,0,halfZ+.25),halfX,halfZ:.4,base:2.46,height:loft ? 3.9 : 3.22 }
       if (residence(plot.door.kind)) return [eaves,face]
       const flag = localPoint(plot,(plot.threshold>0 ? 1 : -1)*(halfX-.25),halfZ+.58)
       return [eaves,face,{ ...flag,halfX:.074,halfZ:.48,base:1.17,height:2.88 }]

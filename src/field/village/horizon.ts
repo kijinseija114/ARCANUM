@@ -12,7 +12,11 @@ export function elevation(x: number, z: number) {
   const channel = Math.min(1, Math.max(0, (Math.abs(x) - 4.8) / 12))
   const wave = .74 + .21 * Math.sin(.29 * x + .11 * z) + .22 * Math.cos(.38 * z - .13 * x)
   const rise = Math.min(10, Math.max(0, distance * .41)) * wave
-  return z < 0 ? rise * channel - .48 * (1 - channel) - .16 : rise - .16
+  const ridge=z < 0 ? rise * channel - .48 * (1 - channel) - .16 : rise - .16
+  // The first seven metres on the far bank now belong to the connected
+  // district. Its terrain, instead of a decorative hill, closes the gap.
+  if(Math.abs(x)<23&&Math.abs(z)>23)return Math.min(ridge,-.48+Math.max(0,Math.abs(z)-30)*.85)
+  return ridge
 }
 
 function hills(m: Masonry) {
@@ -37,7 +41,7 @@ function hills(m: Masonry) {
     const t = rand() * tau
     const c = Math.cos(t), s = Math.sin(t), r = 23.4 + rand() * 4.7
     const x = r * c / Math.max(Math.abs(c), Math.abs(s)), z = r * s / Math.max(Math.abs(c), Math.abs(s))
-    if (Math.abs(x) < 4.3) continue
+    if (Math.abs(x) < 4.3||Math.abs(x)<23&&Math.abs(z)>23) continue
     const h = rand() * .74 + .45, y = elevation(x, z)
     m.beam([x, y - .29, z], [x + .33 * h, y + h * .69, z], h * 1.21, h * .67, 0x6a728a, 5, 0x9296a1)
     m.beam([x + .33 * h, y + h * .69, z], [x + .22 * h, y + h * .87, z], h * .67, 0, 0x697f73, 5)

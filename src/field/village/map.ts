@@ -1,5 +1,9 @@
+import {piles} from './dryingHouse'
+
 // Plan coordinates are metres. +Z is the front of a shop in its local frame.
 export interface Obstacle {
+  /** Replaced by physical members while the outdoor world is active. */
+  living?:boolean
   x: number
   z: number
   halfX: number
@@ -44,21 +48,22 @@ export const trees = [
   [-8.76, 2.73, 5.1], [12.27, 3.94, 5.81], [-7.1, 9.24, 6.37],
   [7.04, 10.42, 5.72], [1.24, 18.6, 7.7], [15.55, 12.2, 6.62],
   [-15.7, 10.2, 6.08], [18.41, -.71, 5.7], [-19.22, -17.18, 6.58],
-  [14.43, -15.84, 5.3], [-12.74, -18.8, 6.43], [17.75, 18.72, 7.7],
+  [14.43, -15.84, 5.3], [-15.42, -18.8, 6.43], [17.75, 18.72, 7.7],
 ] as const
 
 export const lanterns = [
   [-7.7, -3.3], [7.8, -3.05], [4.54, -7.79], [-2.84, -10.23],
-  [2.52, -12.58], [-2.51, -17.3], [2.51, -20.61], [-7.13, 6.47],
+  [2.52, -12.58], [-2.51, -17.3], [2.51, -20.61], [-7.07, 6.82],
   [7.21, 5.91], [-3.18, 10.42], [2.44, 13.32], [-13.22, 4.6],
   [15.46, -3.79], [-16.11, -9.65], [13.84, 10.12], [12.45, -12.49],
 ] as const
 
 export const obstacles: Obstacle[] = [
-  ...houses,
-  ...stalls,
-  ...trees.map(([x, z]) => site(x, z, .37, .37, 3.5, 0)),
-  ...lanterns.map(([x, z]) => site(x, z, .23, .23, 3.52, 0)),
+  ...piles,
+  ...houses.map(o=>({...o,living:true})),
+  ...stalls.map(o=>({...o,living:true})),
+  ...trees.map(([x, z]) => ({...site(x, z, .37, .37, 3.5, 0),living:true})),
+  ...lanterns.map(([x,z])=>({...site(x,z,.23,.23,3.52,0),living:true})),
 ]
 
 // The forest, gate and high banks are outside the walkable square. Retract

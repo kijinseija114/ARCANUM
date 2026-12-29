@@ -7,7 +7,8 @@ import { combine, type RegionModel } from './types'
 import { exits, regionEdge } from '../atlas/routes'
 import { court } from './imperial/court'
 import { garden } from './imperial/garden'
-import { market } from './imperial/market'
+import { market,marketFrames } from './imperial/market'
+import { living,planterTree } from './living'
 import { waterside } from './imperial/water'
 
 const gold = 0xffc658, jade = 0x205064, dark = 0x29243d, scarlet = 0xd9382d
@@ -119,18 +120,20 @@ function incense(m: Masonry, site: Obstacle) {
   m.beam([0, 1.47, 0], [0, 1.86, 0], .235, .01, gold, 8, 0xffe58b)
 }
 
+// Leave space for the rigid planter, trunk and woody core even if
+// leaves overhang an eave. A loosened tree must not begin inside a wall.
 const maples = [
   post(-6.18, -6.95, .76, 5.9), post(6.12, -7.03, .76, 5.55),
   post(6.54, 9.17, .828, 4.87), post(-6.89, 10.14, .828, 5.39),
-  post(22.16,-3.83,.79,5.16), post(-22.74,-3.91,.79,5.57),
+  post(22.27,-3.79,.79,5.16), post(-22.74,-3.91,.79,5.57),
   post(8.65,-27.92,.91,6.5), post(-8.65,-27.92,.91,6.5),
   post(32.37,-26.84,.91,6.1), post(-32.37,-26.84,.91,6.1),
-  post(6.38,35.42,.78,5.74), post(-6.38,35.42,.78,5.43),
+  post(6.82,35.42,.78,5.74), post(-6.82,35.42,.78,5.43),
 ]
 const cypresses = [
-  post(16.21, 3.68, .728, 4.88), post(-16.04, 3.96, .698, 4.99),
-  post(25.38, 13.06,.7,5.21), post(-25.22,24.27,.753,5.19),
-  post(12.62, 34.97,.7,4.87), post(-12.62, 34.97,.7,5.22),
+  post(15.89, 3.68, .728, 4.88), post(-15.83, 3.96, .698, 4.99),
+  post(25.38, 13.06,.7,5.21), post(-25.22,25.88,.753,5.19),
+  post(12.62, 34.97,.7,4.87), post(-12.62, 35.17,.7,5.22),
   ...[-1,1].flatMap(s => [
     post(s*32.95,-17.56,.76,5.24),post(s*32.95,-21.97,.76,5.87),
     post(s*23.64,-28.37,.76,5.34),post(s*31.28,-36.4,.76,5.73),
@@ -151,10 +154,15 @@ function planter(m: Masonry, site: Obstacle) {
 }
 
 // Keep the crown inside the planter on the two narrower side lanes.
-function cypress(m: Masonry, site: Obstacle) {
+function cypress(m: Masonry, site: Obstacle, index:number) {
+  const key='pine'+index
+  m.bind(key+'-bed')
   planter(m, site)
   const h = site.height
-  m.beam([0, .43, 0], [0, h * .9, 0], .157, .056, 0x4c2c38, 8)
+  m.bind(key)
+  m.beam([0,.43,0],[0,1.36,0],.157,.134,0x4c2c38,8)
+  m.bind(key+'-leaves')
+  m.beam([0,1.36,0],[0,h*.9,0],.134,.056,0x4c2c38,8)
   for (let i = 0; i < 5; i++) {
     const y = 1.49 + i * (h - 1.49) / 5, r = .777 - .091 * i
     const offset = Math.sin(i * 1.31) * .144
@@ -166,10 +174,14 @@ function cypress(m: Masonry, site: Obstacle) {
 function maple(m: Masonry, site: Obstacle, index: number) {
   const rand = dice(871 + index * 139), [shade, mid, light] = foliage[index % foliage.length]
   const texture = dice(47 + 2 * index)
+  const key='maple'+index
+  m.bind(key+'-bed')
   planter(m, site)
+  m.bind(key)
   const h = site.height, bend = Math.sign(site.x)
   const fork: Point = [.12 * bend, h * .385, -.13]
   m.beam([0, .45, 0], fork, .231, .173, 0x482836, 7, 0x703338)
+  m.bind(key+'-leaves')
   m.beam(fork, [-.14 * bend, .87 * h, .2], .172, .078, 0x552933, 7)
   // Overlapping, irregular fans make the canopy read as tiers of foliage
   // from street level and from the high spell camera.
@@ -267,21 +279,22 @@ const avenues: RegionModel = {
     })),
     // Foliage can extend far beyond a planter. Keep the space below open.
     ...maples.flatMap(({x,z,height:h}) => [
-      {x,z,halfX:h*.403,halfZ:h*.22,base:h*.422,height:h*.54},
-      {x,z,halfX:h*.514,halfZ:h*.467,base:h*.509,height:h*1.07},
+      {x,z,living:true,halfX:h*.403,halfZ:h*.22,base:h*.422,height:h*.54},
+      {x,z,living:true,halfX:h*.514,halfZ:h*.467,base:h*.509,height:h*1.07},
     ]),
     ...banners.map(b => ({
       x:b.x-Math.sign(b.x)*.76,z:b.z,halfX:.8,halfZ:.09,base:2.16,height:4.93,
     })),
   ],
-  obstacles: [...piers, ...lamps, ...banners, ...censers, ...maples, ...cypresses],
+  obstacles: [...piers, ...lamps, ...banners, ...censers, ...maples.map(living), ...cypresses.map(living)],
   build(m: Masonry) {
     for (const gate of gates) gateway(m, gate)
     for (const site of lamps) lampStand(m, site)
     for (const site of banners) standard(m, site)
     for (const site of censers) incense(m, site)
     maples.forEach((site, i) => maple(m, site, i))
-    for (const site of cypresses) cypress(m, site)
+    cypresses.forEach((site,i)=>cypress(m,site,i))
+    m.bind()
     m.frame()
   },
 }
@@ -289,4 +302,9 @@ const avenues: RegionModel = {
 export const capital: RegionModel = {
   ...combine([palace, court, garden, ...residences, market, waterside, avenues, { obstacles: [], build: skyline }]),
   walkHeight: palace.walkHeight,
+  outdoors:{radius:41,members:[
+    ...marketFrames,
+    ...maples.flatMap((p,i)=>planterTree('maple'+i,p,.45,p.height*.385,.265,p.height*.324)),
+    ...cypresses.flatMap((p,i)=>planterTree('pine'+i,p,.45,1.36,.18,.71)),
+  ]},
 }

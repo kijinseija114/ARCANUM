@@ -9,7 +9,9 @@ const maxSpeed = .6
 const settle = 30
 
 export const freight: FieldOptions['props'] = [-1, 1].flatMap(sign => [
-  { role: 'test', shape: 'Cube', position: vec3(sign * 1.55, .42, -2.65) },
+  // Allow the whole first crate to clear the rim even when the next
+  // braking pulse lands immediately after a pull into a headwind.
+  { role: 'test', shape: 'Cube', position: vec3(sign * 1.55, .42, -2.42) },
   { role: 'test', shape: 'Stone', position: vec3(sign * 3.55, .35, -3.2) },
 ])
 

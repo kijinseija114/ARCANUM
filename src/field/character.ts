@@ -21,7 +21,7 @@ export class Character {
   private impactCooldown = 0
   private down = false
   private dose = 0
-  magicHit?: { direct: boolean; blast: boolean; loss: number; blocked: number }
+  magicHit?: { direct: boolean; blast: boolean; debris?: boolean; loss: number; blocked: number }
 
   constructor(loadout: Loadout) {
     this.equip(loadout)
@@ -74,11 +74,16 @@ export class Character {
   }
 
   hurtMagic(direct: number, blast: number) {
+    return this.impact(direct,blast)
+  }
+
+  impact(direct: number, blast: number,source?:'debris') {
     const { loss, blocked } = this.takeDamage(direct + blast)
     if (!loss) return 0
     // Round per impact. Only the feedback is combined across a physics step.
-    const hit = this.magicHit ??= { direct: false, blast: false, loss: 0, blocked: 0 }
-    hit.direct ||= direct > 0
+    const hit = this.magicHit ??= { direct: false, blast: false, debris:false, loss: 0, blocked: 0 }
+    hit.debris ||= source==='debris'
+    hit.direct ||= direct > 0 && source!=='debris'
     hit.blast ||= blast > 0
     hit.loss += loss
     hit.blocked += blocked

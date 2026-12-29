@@ -1,5 +1,9 @@
 import * as T from 'three'
 import type { Daylight } from './daylight'
+import {coverKey} from '../../contracts/outdoors'
+import type {WorldFrame} from '../../contracts/world'
+import {bindLivingMesh} from '../regions/livingMesh'
+import {grove} from './grove'
 import { Masonry } from './geometry'
 import type { Patch, Point } from './geometry'
 import { verge } from './ground'
@@ -105,11 +109,14 @@ function tagTrees(geo: T.BufferGeometry, ends: number[]) {
 function canopyVisibility() {
   const value = new Float32Array(trees.length + 1).fill(1)
   const p = new T.Vector3()
-  function update(camera: T.PerspectiveCamera) {
+  function update(camera: T.PerspectiveCamera,frame?:WorldFrame) {
     const pitch = Math.max(.15, camera.matrixWorld.elements[9])
     const focus = T.MathUtils.clamp((camera.position.y - 1.72) / pitch, 4.4, 21)
     trees.forEach(([x, z, h], i) => {
-      p.set(x, h * .68, z).applyMatrix4(camera.matrixWorldInverse)
+      const crown=frame?.outdoors?.members[2*i+1]
+      if(crown?.detached)p.copy(crown.center)
+      else p.set(x,h*.68,z)
+      p.applyMatrix4(camera.matrixWorldInverse)
       const edge = Math.max(Math.abs(p.x) - h * .41 - .39, Math.abs(p.y - .068 * p.z) - h * .35,
         -p.z - focus + .57, p.z - h * .37)
       value[i + 1] = T.MathUtils.smoothstep(edge, -.08, .47)
@@ -123,6 +130,11 @@ function canopyVisibility() {
 function leaves(parent: T.Group, time: T.IUniform, visibility: T.IUniform, light: Daylight) {
   const positions: number[] = [], offsets: number[] = [], uv: number[] = [], colors: number[] = [], index: number[] = []
   const ends: number[] = []
+  const plots:{key:string;start:number;end:number}[]=[]
+  function bindLast(key:string){
+    const end=positions.length/3
+    plots.push({key,start:end-4,end})
+  }
   function card([x, y, z]: Point, w: number, h: number, [u, v, a, b]: Patch, light: number, branch = false) {
     const first = positions.length / 3
     for (let j = 0; j < 4; j++) {
@@ -141,6 +153,11 @@ function leaves(parent: T.Group, time: T.IUniform, visibility: T.IUniform, light
     geo.setAttribute('shade', new T.Float32BufferAttribute(colors, 3))
     geo.setAttribute('uv', new T.Float32BufferAttribute(uv, 2))
     geo.setIndex(index)
+    geo.setAttribute('color',geo.getAttribute('shade'))
+    geo.userData.spans=ends.flatMap((end,i)=>[
+      {key:'bough'+i+'-leaves',start:i?ends[i-1]:0,end:end-28},
+      {key:'bough'+i,start:end-28,end}
+    ]).concat(plots)
     tagTrees(geo, ends)
     const mat = new T.ShaderMaterial({
       uniforms: { ...T.UniformsUtils.clone(T.UniformsLib.fog), uAtlas: { value: foliageAtlas() }, uClock: time,
@@ -195,22 +212,25 @@ function leaves(parent: T.Group, time: T.IUniform, visibility: T.IUniform, light
     trunks.setAttribute('offset', new T.Float32BufferAttribute(new Float32Array(trunks.getAttribute('position').count * 3), 3))
     trunks.setAttribute('shade', trunks.getAttribute('color'))
     parent.add(new T.Mesh(geo, mat))
+    return [bindLivingMesh(trunks,grove),bindLivingMesh(geo,grove)]
   }
-  return { card, finish, mark: () => ends.push(positions.length / 3) }
+  return { card, finish, bindLast, mark: () => ends.push(positions.length / 3) }
 }
 
 export function addOrchard(parent: T.Group, time: T.IUniform, low: boolean,
   shadow: (x: number, z: number, r: number) => void, light: Daylight) {
   const m = new Masonry(low), rand = dice(525)
   const canopy = canopyVisibility()
-  const { card, finish, mark } = leaves(parent, time, canopy.uniform, light)
+  const { card, finish, mark, bindLast } = leaves(parent, time, canopy.uniform, light)
   const branches: number[] = []
-  function tree(x: number, z: number, h: number, pink: boolean) {
+  function tree(x: number, z: number, h: number, pink: boolean,key:string) {
+    m.bind(key)
     m.frame(x, 0, z)
     const ink = 0x634054
     const a: Point = [-.082, h * .21, .08], b: Point = [.17, h * .39, -.07], c: Point = [-.18, h * .59, .17]
     m.beam([0, -.05, 0], a, .36, .237, ink, 7)
     m.beam(a, b, .241, .204, ink, 7)
+    m.bind(key+'-leaves')
     m.beam(b, c, .218, .125, ink, 7)
     m.beam(c, [0, h * .86, 0], .137, .051, ink, 6)
     const n = low ? 10 : 14
@@ -229,6 +249,7 @@ export function addOrchard(parent: T.Group, time: T.IUniform, low: boolean,
       card(m.point(dx * .6 + dz * .37, y - .26, dz * .6 - dx * .37), scale * .87, scale * .64, crowns[pink ? 1 : 2], .68 + k / n * .42, true)
       if (!low) card(m.point(dx * 1.12, y - .29, dz * 1.07), scale * .65, scale * .45, crowns[pink ? 0 : 2], .9, true)
     }
+    m.bind(key)
     for (let j = 0; j < 7; j++) {
       const t = tau * j / 7, a = Math.cos(t) * .56, b = Math.sin(t) * .56
       m.beam([a, .03, b], [0, .46, 0], .083, .147, ink, 4)
@@ -236,7 +257,8 @@ export function addOrchard(parent: T.Group, time: T.IUniform, low: boolean,
     }
   }
   trees.forEach(([x, z, h], i) => {
-    tree(x, z, h, i % 4 !== 2)
+    tree(x,z,h,i%4!==2,'bough'+i)
+    m.bind()
     branches.push(m.vertexCount)
     mark()
   })
@@ -252,10 +274,18 @@ export function addOrchard(parent: T.Group, time: T.IUniform, low: boolean,
       for (let j = -4; j <= 4; j++) {
         const u = j * (w - .97) / 4
         card(m.point(u, 3.57, d + .38), .83, .53, crowns[j % 2 === 0 ? 2 : 3], .98, true)
+        bindLast('shop'+i+'-0')
         card(m.point(u, 3.63, d + .46), .47, .48, grasses[Math.abs(j) % 3 + 1], 1.17)
+        bindLast('shop'+i+'-0')
       }
     }
   })
+  const planted=new Set<string>()
+  const root=(x:number,z:number)=>{
+    const key=coverKey(x,z)
+    bindLast(key)
+    planted.add(key)
+  }
   for (let i = 0; i < (low ? 2200 : 3820); i++) {
     const x = rand() * 50 - 25, z = rand() * 50 - 25
     const f = verge(x, z)
@@ -265,6 +295,7 @@ export function addOrchard(parent: T.Group, time: T.IUniform, low: boolean,
     shadow(x, z, h * (shrub ? 1.91 : .84))
     if (shrub) card([x, h * .68, z], h * 3.65, h * 2.12, crowns[rand() < .4 ? 2 : 3], .86)
     else card([x, h * .39, z], h * 1.41, h, grasses[rand() < .53 ? 0 : Math.floor(rand() * 3) + 1], .92 + rand() * .42)
+    root(x,z)
   }
   for (let i = 0; i < 240; i++) {
     const t = rand() * tau, r = 8.1 + rand() * 1.44, x = r * Math.cos(t), z = r * Math.sin(t)
@@ -272,6 +303,13 @@ export function addOrchard(parent: T.Group, time: T.IUniform, low: boolean,
     const size = rand() * .31 + .29
     shadow(x, z, size * .81)
     card([x, size * .41, z], size * 1.29, size, grasses[1 + i % 3], 1.47)
+    root(x,z)
+  }
+  // Every flammable verge still has a visible target in the low preset.
+  for(const b of grove.beds??[])for(let z=b.z0;z<b.z1;z++)for(let x=b.x0;x<b.x1;x++){
+    if(planted.has(coverKey(x,z)))continue
+    card([x+.5,.17,z+.5],.61,.42,grasses[(Math.abs(3*x+z)%3)],1)
+    root(x,z)
   }
   for (let i = 0; i < (low ? 197 : 380); i++) {
     const a = rand() * tau, c = Math.cos(a), s = Math.sin(a)
@@ -281,6 +319,9 @@ export function addOrchard(parent: T.Group, time: T.IUniform, low: boolean,
     const h = rand() * 6 + 3.7
     card([x, h * .45 + elevation(x, z), z], h * .59, h, firs[i % 2], .83 + rand() * .32)
   }
-  finish(m, branches)
-  return canopy.update
+  const updates=finish(m, branches)
+  return (camera:T.PerspectiveCamera,frame?:WorldFrame)=>{
+    canopy.update(camera,frame)
+    for(const update of updates)update?.(time.value,frame)
+  }
 }

@@ -4,7 +4,7 @@ import { tau } from './paint'
 export type Point = [number, number, number]
 export type Patch = [number, number, number, number]
 export type Ink = number | T.Color
-export type Halo = { point: Point; radius: number; color: number; pool: number }
+export type Halo = { point: Point; radius: number; color: number; pool: number; support?:string }
 export const white: Patch = [2036, 1012, 8, 8]
 
 const rgb = new T.Color()
@@ -23,7 +23,17 @@ export class Masonry {
 
   // Local to the current building, so lights follow edits to its placement.
   glow(x: number, y: number, z: number, radius: number, color: number, pool = 0) {
-    this.halos.push({ point: this.point(x,y,z), radius, color, pool })
+    this.halos.push({ point: this.point(x,y,z), radius, color, pool, support:this.keyed?.key })
+  }
+
+  private spans:{start:number;end:number;key:string}[]=[]
+  private keyed?:{start:number;key:string}
+  // Ranges retain a single district draw call. Keys are shared with the
+  // terrain cells or load-bearing members that own the original vertices.
+  bind(key?:string){
+    const start=this.vertexCount
+    if(this.keyed&&this.keyed.start<start)this.spans.push({...this.keyed,end:start})
+    this.keyed=key?{key,start}:undefined
   }
 
   private xyz: number[] = []
@@ -36,6 +46,7 @@ export class Masonry {
   private cs = 1
   private sn = 0
 
+  get support(){return this.keyed?.key}
   get vertexCount() { return this.xyz.length / 3 }
 
   frame(x = 0, y = 0, z = 0, yaw = 0) {
@@ -122,6 +133,9 @@ export class Masonry {
     g.setAttribute('position', new T.Float32BufferAttribute(this.xyz, 3))
     g.setAttribute('color', new T.Float32BufferAttribute(this.rgb, 3))
     g.setAttribute('uv', new T.Float32BufferAttribute(this.st, 2))
+    this.bind()
+    if(this.spans.length)g.userData.spans=this.spans
+    this.spans=[]
     g.setIndex(this.indices)
     this.xyz = []
     this.st = []

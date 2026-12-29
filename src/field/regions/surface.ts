@@ -4,7 +4,9 @@ import { lanes } from './imperial/streets'
 import { Masonry, tint, type Point } from '../village/geometry'
 import type { Obstacle } from '../village/map'
 import { dice, line, oval, paper, polygon, pool, sparkle, tau, texture, type Brush } from '../village/paint'
+import {farGround} from './verge'
 import { groundHeight } from './height'
+export {bindSoil} from './soil'
 
 // Base soil, sunlit patches, shaded patches, well-trodden path, distant hills.
 const ground = {
@@ -208,14 +210,17 @@ function paint(id: District, boxes: readonly Obstacle[], low: boolean) {
 
 export function addSurface(parent: T.Group, id: District, boxes: readonly Obstacle[], low: boolean) {
   const map = paint(id, boxes, low)
-  const radius = regionEdge(id)+6
-  const land = new T.PlaneGeometry(2*radius, 2*radius, 112, 112).rotateX(-Math.PI/2)
+  const radius = regionEdge(id)+8
+  const land = new T.PlaneGeometry(2*radius, 2*radius, 4*radius, 4*radius).rotateX(-Math.PI/2)
+  const uv=land.getAttribute('uv')
+  const height=(x:number,z:number)=>farGround(id,x,z,groundHeight(id,x,z))
   const p = land.getAttribute('position')
   const colors: number[] = []
   for (let i = 0; i < p.count; i++) {
-    const x = p.getX(i), z = p.getZ(i), y = groundHeight(id,x,z)
+    const x = p.getX(i), z = p.getZ(i), y = height(x,z)
+    uv.setXY(i,.5+x/(2*radius-4),.5-z/(2*radius-4))
     p.setY(i,y)
-    const shade = 1 + .59*(groundHeight(id,x+.5,z)-y) + .41*(groundHeight(id,x,z+.5)-y)
+    const shade = 1 + .59*(height(x+.5,z)-y) + .41*(height(x,z+.5)-y)
     colors.push(shade,shade,shade)
   }
   land.setAttribute('color', new T.Float32BufferAttribute(colors,3))
@@ -227,7 +232,7 @@ export function addSurface(parent: T.Group, id: District, boxes: readonly Obstac
     const at = (k: number, r: number): Point => {
       const u = k*r/28
       const x = [u,r,-u,-r][side], z = [-r,u,r,-u][side]
-      return [x, groundHeight(id,x,z), z]
+      return [x,height(x,z),z]
     }
     const radii = [0,2,5,9,14,20,28,40,57,84].map(v => radius+v)
     for (let j = 1; j < radii.length; j++) {

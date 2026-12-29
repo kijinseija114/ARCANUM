@@ -1,3 +1,6 @@
+import {buildWeir,tarn,weir} from './headwaters'
+import {coverKey} from '../../contracts/outdoors'
+import {living,tree as canopy} from './living'
 import { tint, type Masonry, type Point } from '../village/geometry'
 import { dice, tau } from '../village/paint'
 import { groundHeight } from './height'
@@ -52,6 +55,7 @@ function crown(m: Masonry, [x, y, z]: Point, size: number, ink: Palette, seed: n
 }
 
 function tree(m: Masonry, x: number, z: number, h: number, index: number) {
+  m.bind('oak'+index)
   m.frame(x, soil(x, z), z, Math.sin(index * 73) * .75)
   const rand = dice(8278 + index), bark = 0x704846
   const fork: Point = [.025 * h, .36 * h, 0], heart: Point = [.16 * h, .65 * h, -.03 * h]
@@ -62,6 +66,7 @@ function tree(m: Masonry, x: number, z: number, h: number, index: number) {
     m.beam([0, h * .12, 0], [h * .17 * Math.cos(t), -.12, h * .17 * Math.sin(t)],
       h * .049, .04, bark, 4, 0x443443)
   }
+  m.bind('oak'+index+'-leaves')
   const count = index === 0 ? 13 : 9
   for (let i = 0; i < count; i++) {
     const p = i / (count - 1), t = i * 2.4 + rand() * .61, c = Math.cos(t), s = Math.sin(t)
@@ -151,6 +156,7 @@ function hedges(m: Masonry) {
     const x = a * r, z = b * r
     if (Math.min(Math.abs(x), Math.abs(z)) < 4) continue
     const h = 1.7 + rand() * 4, y = soil(x, z)
+    if(Math.max(Math.abs(x),Math.abs(z))<30)continue
     m.frame(x, y, z)
     if (i % 3 === 0) {
       m.beam([0, -.8, 0], [0, .57 * h, 0], .31 * h, .19 * h, 0x285355, 6, 0x478661)
@@ -197,6 +203,7 @@ const petals = [0xfffbee, 0xffca24, 0xff4549, 0x8360ff, 0xff7db0]
 function flowers(m: Masonry) {
   m.frame()
   const rand = dice(72631)
+  const roots=new Set<string>()
   // Mass flowers into ribbons of related hues. The large-scale colour
   // patches stay visible even when individual petals project to subpixels.
   const verge = [[-3.8, 5.8], [3.9, 6.3], [-3.9, -5.1], [5.1, -3.4], [-4.4, 3.9], [4.2, 4.1]]
@@ -207,7 +214,12 @@ function flowers(m: Masonry) {
     const count = near ? (m.low ? 54 : 89) : (m.low ? 13 : 15)
     for (let j = 0; j < count; j++) {
       const u = x + (rand() - .5) * (near ? 2.1 : 5.3), v = z + (rand() - .5) * 2.18
-      if (Math.min(Math.abs(u), Math.abs(v)) < 2.75 || Math.hypot(u, v) < 5) continue
+      if (Math.min(Math.abs(u), Math.abs(v)) < 3 || Math.hypot(u, v) < 5) continue
+      if(u>=tarn.x0&&u<tarn.x1&&v>=tarn.z0&&v<tarn.z1+1)continue
+      if(Math.max(Math.abs(u),Math.abs(v))>=23)continue
+      const key=coverKey(u,v)
+      roots.add(key)
+      m.bind(key)
       const y = soil(u, v), h = .16 + .37 * rand()
       if (j % 3 !== 1) {
         tuft(m, rand, [u, y, v], h * 1.12, j % 2 ? 0x316d48 : 0x4d8243, j % 2 ? 0xb5d350 : 0xe7d954,
@@ -232,11 +244,33 @@ function flowers(m: Masonry) {
         [a, b + .58 * r, v], [a - .38 * r, b + .19 * r, v + .23 * r], 0xf4872d, undefined, 0xffef70)
     }
   }
+  // LOD may simplify an ear or a leaf but cannot leave a combustible
+  // metre invisible. Fill only gaps between the original flower ribbons.
+  const fill=dice(301)
+  for(const b of verges)for(let z=b.z0;z<b.z1;z++)for(let x=b.x0;x<b.x1;x++){
+    const key=coverKey(x,z)
+    if(roots.has(key))continue
+    m.bind(key)
+    const u=x+.23+fill()*.54,v=z+.23+fill()*.54
+    tuft(m,fill,[u,soil(u,v),v],.29+.18*fill(),0x32634d,0xc6da48,m.low?4:6,.23)
+  }
 }
 
+const verges=[
+  [-22,-3,-22,-3],[3,22,-22,-3],[3,22,3,22],
+  [-22,-3,3,4],[-22,-15,4,13],[-7,-3,4,13],[-22,-3,13,22],
+  [-22,-3,22,23],[3,22,22,23],
+].map(([x0,x1,z0,z1])=>({kind:'grass' as const,x0,x1,z0,z1}))
 export const meadow: RegionModel = {
+  buildVerge(m,visible){
+    trees.forEach(([x,z,h],i)=>{if(visible(x,z))tree(m,x,z,h,i)})
+    m.frame()
+    m.bind()
+  },
+  outdoors:{radius:23,soil:'loam',beds:verges,pools:[tarn],members:[...weir,...trees.flatMap(([x,z,h],i)=>canopy('oak'+i,x,z,h,soil(x,z),h*.071,.275,.442))]},
   obstacles: [
-    ...stones, ...trees.map(([x, z, h]) => site(x, z, h * .071, h * .071, h * .69)),
+    ...weir.map(p=>living(site(p.center.x,p.center.z,p.half.x,p.half.z,p.center.y+p.half.y))),
+    ...stones, ...trees.map(([x, z, h]) => living(site(x, z, h * .071, h * .071, h * .69))),
     ...[-1, 1].map(s => site(dial.x + s * Math.cos(dial.yaw) * dial.foot,
       dial.z - s * Math.sin(dial.yaw) * dial.foot, 1.02, .85, 6.85, dial.yaw)),
     site(dial.x, dial.z, 1.82, .55, 1.39, dial.yaw),
@@ -262,7 +296,9 @@ export const meadow: RegionModel = {
   })),
   build(m) {
     hedges(m)
+    buildWeir(m)
     trees.forEach(([x, z, h], i) => tree(m, x, z, h, i))
+    m.bind()
     stones.forEach(({ x, z, halfX: w, halfZ: d, height: h, yaw }, i) => {
       m.frame(x, soil(x, z), z, yaw)
       boulder(m, [0, 0, 0], [w * 1.38, h, d * 1.31], moss, i * 637, 8)
@@ -270,6 +306,7 @@ export const meadow: RegionModel = {
     })
     astrolabe(m)
     flowers(m)
+    m.bind()
     m.frame()
   },
 }

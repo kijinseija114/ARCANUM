@@ -22,7 +22,9 @@ export async function isolate(context: BrowserContext) {
     if (file !== 'index.html' && file !== 'arcanum.svg' && !/^assets\/[a-zA-Z0-9_.-]+\.(css|js|woff2?|glb|ttf|wasm)$/.test(file)) {
       return route.fulfill({ status: 404 })
     }
-    return route.fulfill({ path: join(process.cwd(), 'dist', file) })
+    // An optional isolated build lets two offline suites run against
+    // different immutable bundles without replacing one another's assets.
+    return route.fulfill({ path: join(process.cwd(), process.env.ARCANUM_TEST_DIST ?? 'dist', file) })
   })
 }
 

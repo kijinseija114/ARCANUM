@@ -65,6 +65,7 @@ function Energy({ e }: { e: EnergyFrame }) {
 }
 
 function lookAt(session: VillageSession, point: Vec3) {
+  session.input.clearAim()
   const { rig, game } = session.input
   const { x, z } = game.actor.position
   const d = Math.hypot(point.x - x, point.z - z)
@@ -95,13 +96,19 @@ function Inspector({ session, id }: { session: VillageSession; id: Station }) {
     const frameScene = () => {
       const { right, bottom } = panel.getBoundingClientRect()
       // A narrow landscape display docks the inspector at the left.
-      // Portrait uses the space under it. Wider screens keep the normal view.
-      if (right < innerWidth * .67) input.rig.frameViewport(Math.max(0, Math.min(.28, right / innerWidth - .27)))
-      else input.rig.frameViewport(0, Math.max(0, Math.min(.09, bottom / innerHeight - .405)))
+      // Reserve the part of the pin above its real anchor and a finger's
+      // margin. Move the shared lens so the visible tip still picks the
+      // same water cell after a resize or a change of inspector height.
+      const margin=10
+      if (right < innerWidth * .67) input.rig.frameViewport(Math.max(0, Math.min(.28, (right+17+margin)/innerWidth - .27)))
+      else input.rig.frameViewport(0, Math.max(0, Math.min(.18, (bottom+53*.88+margin)/innerHeight - .45)))
     }
     frameScene()
+    const sizes=new ResizeObserver(frameScene)
+    sizes.observe(panel)
     window.addEventListener('resize', frameScene)
     return () => {
+      sizes.disconnect()
       window.removeEventListener('resize', frameScene)
       input.rig.frameViewport()
     }
@@ -150,13 +157,13 @@ function Inspector({ session, id }: { session: VillageSession; id: Station }) {
           <h2>{observation.headline}</h2>
           <button onClick={() => lookAt(session, point)} title={'看向' + station.title} aria-label={'看向' + station.title}><Crosshair size={16}/>定位</button>
         </div>
-        {page === 'readings' ? <Readings rows={observation.readings}/> : <p>{observation.note}</p>}
+        {page === 'readings' && <Readings rows={observation.readings}/>}
         {!!watching.length && <div className="v-lab-watch">感应中 · {watching.map(s => s.name === 'FlameRelay' ? '遇火开闸' : '冰薄关闸').join('、')}</div>}
         <div className="v-lab-tools">{station.actions.map(i => {
           const rite = rites[i]
           const cost = charge(rite.mana, game.stats.manaRate)
           const { label, done } = actionText(frame, i, watching.some(s => s.name === rite.name))
-          return <button key={i} title={rite.summary} disabled={!!done} aria-label={label}
+          return <button key={i} disabled={!!done} aria-label={label}
             aria-description={done || '最多预留 ' + cost + ' 点法力。' + rite.summary}
             onClick={() => { setSelected(i); session.castCommons(i) }}>
             {label}<small>{done || numberText(cost) + ' MP'}</small>

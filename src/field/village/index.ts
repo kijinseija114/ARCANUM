@@ -3,6 +3,8 @@ import type {WorldFrame} from '../../contracts'
 import type { Sky } from '../calendar'
 import { regions, type RegionId } from '../atlas/routes'
 import type { Region } from '../regions'
+import {createVergeView} from '../regions/vergeView'
+import type {Verge} from '../regions/verge'
 import { addDistrict } from '../regions/scenery'
 import { ScenerySight } from '../regions/occlusion'
 import { addWaystones } from '../regions/waystones'
@@ -41,7 +43,7 @@ function release(root: T.Group) {
   }
 }
 
-export function createVillage(scene: T.Scene, low: boolean) {
+export function createVillage(scene: T.Scene, low: boolean, structure?:(mat:T.Material)=>void) {
   const prior = { fog: scene.fog, background: scene.background }
   const root = new T.Group()
   root.name = '旅途'
@@ -52,6 +54,7 @@ export function createVillage(scene: T.Scene, low: boolean) {
   const { light } = skyLight
   const time = { value: 0 }
   const breeze=new Breeze()
+  const far=createVergeView(scene,structure)
   const precipitation = addPrecipitation(root, low,breeze)
   addSky(root, low, time, light)
   let painted = new Map<T.MeshBasicMaterial, T.Color>()
@@ -59,6 +62,10 @@ export function createVillage(scene: T.Scene, low: boolean) {
   let active: RegionId | undefined
   let address: string | undefined
   let layer = new T.Group()
+  let regrade:ReturnType<typeof addGround>['regrade']|undefined
+  let updateShadows:ReturnType<typeof addSunShadows>|undefined
+  let updateShops:ReturnType<typeof addVillageShops>|undefined
+  let updateLamps:ReturnType<typeof addLanternLight>|undefined
   let updateCanopies: ReturnType<typeof addOrchard> | undefined
   let updateDistrict: ReturnType<typeof addDistrict> | undefined
   let signs: ReturnType<typeof addWaystones> | undefined
@@ -97,15 +104,25 @@ export function createVillage(scene: T.Scene, low: boolean) {
     sight = active === 'capital' ? new ScenerySight() : undefined
     layer.name = room?.door.name ?? regions[active].name
     painted = new Map()
+    regrade=updateShops=updateLamps=updateShadows=undefined
     updateCanopies = updateDistrict = undefined
     if (region.id === 'village') {
       const glows: Glow[] = []
-      addVillageShops(layer, glows, low, light)
+      updateShops=addVillageShops(layer, glows, low, light)
+      const groundStart=layer.children.length
       const shadow = addGround(layer, low)
-      addSunShadows(layer, light.uSun, light.uDirect)
+      regrade=shadow.regrade
+      updateShadows=addSunShadows(layer, light.uSun, light.uDirect)
+      const groundEnd=layer.children.length
       addHorizon(layer, time, glows, low, light)
       updateCanopies = addOrchard(layer, time, low, shadow, light)
-      addLanternLight(layer, time, glows, low, light,breeze)
+      updateLamps=addLanternLight(layer, time, glows, low, light,breeze)
+      if(structure)layer.children.forEach((part,i)=>{
+        if(i>=groundStart && i<groundEnd)return
+        part.traverse(node=>{
+          if(node instanceof T.Mesh && node.material instanceof T.Material)structure(node.material)
+        })
+      })
     } else {
       updateDistrict = addDistrict(layer, region.id, region.model, low,breeze,sight)
     }
@@ -128,23 +145,29 @@ export function createVillage(scene: T.Scene, low: boolean) {
     light, enter,
     trail: (path: readonly Corner[], quiet: boolean) => showTrail?.(path,quiet),
     guide(to?: RegionId) { next = to },
-    update(dt: number, elapsed: number, camera: T.PerspectiveCamera, sky: Sky, strength: number, reduced: boolean, quiet: boolean,frame?:WorldFrame) {
+    update(dt: number, elapsed: number, camera: T.PerspectiveCamera, sky: Sky, strength: number, reduced: boolean, quiet: boolean,frame?:WorldFrame,banks:readonly Verge[]=[]) {
       time.value = elapsed
       breeze.update(elapsed,frame?.wind??sky.wind,reduced)
-      updateCanopies?.(camera)
+      regrade?.(frame?.outdoors?.earth,banks)
+      updateCanopies?.(camera,frame)
+      updateShops?.(reduced?0:elapsed,frame)
+      updateLamps?.(frame)
+      updateShadows?.(frame)
       signs?.(camera, quiet, next)
       const eclipse = light.uEclipse.value
       const fade = 1 - Math.exp(-dt * (strength > eclipse ? 3.1 : 2.6))
       skyLight.update(sky, elapsed === 0 ? 0 : T.MathUtils.lerp(eclipse, strength, fade))
-      updateDistrict?.(elapsed, fog, reduced, light,frame)
+      updateDistrict?.(elapsed, fog, reduced, light,frame,banks)
       const exposure = !updateDistrict || address ? 1 : 1 - light.uDay.value *
         (active === 'sanctum' || active === 'snow' ? .29 : active === 'desert' ? .22 : .15)
+      far.update(banks,reduced?0:elapsed,light.uAmbient.value,exposure,camera.position)
       for (const [material, color] of painted) {
         material.color.copy(color).multiply(light.uAmbient.value).multiplyScalar(exposure)
       }
       precipitation(elapsed, camera, address ? 0 : sky.rain, address ? 0 : sky.snow, reduced)
     },
     dispose() {
+      far.dispose()
       if (street) release(street.layer)
       release(root)
       scene.fog = prior.fog

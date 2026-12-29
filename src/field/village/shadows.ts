@@ -1,20 +1,30 @@
 import * as T from 'three'
+import type { WorldFrame } from '../../contracts/world'
+import { footprint } from '../../world/member-shape'
+import { grove } from './grove'
 import { houses, lanterns, stalls, trees } from './map'
 
 // Sweep each footprint from its bottom to its top along the sun's projection.
 // One quad per volume covers the swept area, including its soft edge.
 export function addSunShadows(parent: T.Group, sun: T.IUniform<T.Vector3>, direct: T.IUniform<number>) {
   const casters: number[] = [], shapes: number[] = [], edges: number[] = []
+  const owners:string[]=[]
+  let current=''
   function cast(x: number, z: number, bottom: number, top: number, w: number, d: number, yaw: number,
     softness: number, opacity: number, round = false) {
+    owners.push(current)
     casters.push(x, z, bottom, top)
     shapes.push(w, d, Math.cos(yaw), Math.sin(yaw))
     edges.push(softness, opacity, round ? 1 : 0)
   }
-  for (const { x, z, halfX, halfZ, height, yaw } of [...houses, ...stalls]) {
+  for (const [i,{x,z,halfX,halfZ,height,yaw}] of [...houses,...stalls].entries()){
+    current=i<houses.length?'shop'+i:'stall'+(i-houses.length)
     cast(x, z, 0, height * .81, halfX + .16, halfZ + .16, yaw, .24, .24)
   }
-  for (const [x, z, h] of trees) {
+  current='granary'
+  cast(-10.77,-19.51,2.09,3.56,1.25,1.64,0,.19,.22)
+  for (const [j,[x,z,h]] of trees.entries()){
+    current='bough'+j
     cast(x, z, 0, h * .61, .21, .21, 0, .14, .21, true)
     // Overlapping clumps leave softer, irregular shadows around the crown.
     for (let i = 0; i < 6; i++) {
@@ -23,10 +33,18 @@ export function addSunShadows(parent: T.Group, sun: T.IUniform<T.Vector3>, direc
         size, size, 0, .49, .068, true)
     }
   }
-  for (const [x, z] of lanterns) {
+  for(const [i,[x,z]] of lanterns.entries()){
+    current='lamp'+i
     const k = 1 - .64 / Math.hypot(x, z)
     cast(x, z, 0, 3.1, .088, .088, 0, .082, .24, true)
     cast(x * k, z * k, 1.92, 2.59, .21, .21, 0, .13, .19, true)
+  }
+  // Preserve the painted town silhouettes until a building fails, then
+  // project each of its surviving members at its actual pose.
+  const first=owners.length
+  for(const m of grove.members??[]){
+    current=m.key.split('-')[0]
+    cast(0,0,0,0,0,0,0,.15,0)
   }
   const geometry = new T.InstancedBufferGeometry()
   geometry.setAttribute('position', new T.Float32BufferAttribute([
@@ -36,7 +54,7 @@ export function addSunShadows(parent: T.Group, sun: T.IUniform<T.Vector3>, direc
   geometry.setAttribute('caster', new T.InstancedBufferAttribute(new Float32Array(casters), 4))
   geometry.setAttribute('shape', new T.InstancedBufferAttribute(new Float32Array(shapes), 4))
   geometry.setAttribute('edge', new T.InstancedBufferAttribute(new Float32Array(edges), 3))
-  geometry.instanceCount = casters.length / 4
+  geometry.instanceCount = first
   const material = new T.ShaderMaterial({
     uniforms: { uSun: sun, uDirect: direct }, transparent: true, depthWrite: false,
     vertexShader: /* glsl */`
@@ -92,4 +110,26 @@ export function addSunShadows(parent: T.Group, sun: T.IUniform<T.Vector3>, direc
   mesh.frustumCulled = false
   mesh.renderOrder = -2
   parent.add(mesh)
+  const caster=geometry.getAttribute('caster'),shape=geometry.getAttribute('shape'),edge=geometry.getAttribute('edge')
+  const changed=new Set<string>()
+  return (frame?:WorldFrame)=>{
+    const was=changed.size,parts=frame?.outdoors?.members
+    changed.clear()
+    if(parts)for(let i=0;i<parts.length;i++)if(parts[i].detached)changed.add(owners[first+i])
+    if(!changed.size&&!was)return
+    geometry.instanceCount=changed.size?owners.length:first
+    for(let i=0;i<first;i++)edge.setY(i,changed.has(owners[i])?0:edges[i*3+1])
+    for(let j=first;j<owners.length;j++){
+      const m=parts?.[j-first]
+      if(!m||m.broken||!changed.has(owners[j])){
+        edge.setY(j,0)
+        continue
+      }
+      const b=footprint(m.center,m.half,m.rotation)
+      caster.setXYZW(j,b.x,b.z,b.base,b.height)
+      shape.setXYZW(j,b.halfX,b.halfZ,Math.cos(b.yaw),Math.sin(b.yaw))
+      edge.setY(j,m.kind==='wall'?.14:.21)
+    }
+    caster.needsUpdate=shape.needsUpdate=edge.needsUpdate=true
+  }
 }

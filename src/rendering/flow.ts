@@ -175,12 +175,12 @@ export function pressureReading(c: ChamberFrame) {
   return T.MathUtils.clamp((c.pressurePa - 101325) / Math.max(1, c.burstPa), 0, 1)
 }
 
-export function createFlow(scene: T.Scene, workshop = false) {
+export function createFlow(scene: T.Scene, workshop = false, structure?:(mat:T.Material)=>void) {
   const seconds = { value: 0 }
   const defines = workshop ? { WORKSHOP: 1 } : {}
   const color = new T.Color()
   const pos = new T.Vector3()
-  const architecture = createBuildings(scene, workshop, seconds)
+  const architecture = createBuildings(scene, workshop, seconds, structure)
   const atmosphere = createAir(scene, workshop, seconds)
   const containers = createBasins(scene, workshop, seconds)
   const moving = createVessels(scene, workshop, seconds)
@@ -230,13 +230,13 @@ export function createFlow(scene: T.Scene, workshop = false) {
     panels = frame.panels ?? []
     air = frame.air ?? []
   }
-  function upload() {
+  function upload(commons=false) {
     if (!dirty) return
     dirty = false
-    architecture.upload(containers.upload(basins ?? [], pools ?? [], panels))
-    moving.upload(vessels ?? [])
+    architecture.upload(containers.upload(basins ?? [], pools ?? [], panels, commons))
+    moving.upload(vessels ?? [],commons)
     films.upload(groundOil ?? [], basins,wind)
-    surface?.upload()
+    surface?.upload(commons)
     atmosphere.upload(air, jets)
     for (const mesh of meshes) mesh.count = 0
     if (cells.length) {

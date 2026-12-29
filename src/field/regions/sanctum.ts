@@ -3,6 +3,7 @@ import { dice, tau } from '../village/paint'
 import { arch, blossoms, halo, pennant, plot, star, turn, type Plot } from './sacredKit'
 import { fonts } from './shore'
 import type { RegionModel } from './types'
+import { living,member,planterTree,walls } from './living'
 
 const marble = 0xfff9ea, snow = 0xfffefa, shade = 0xb2bdcf, rim = 0x899bb6, recess = 0x475375
 const bronze = 0xd29545, gold = 0xffcf6c, light = tint(0xffda7b, 2.15), turquoise = 0x298594, jade = 0x63d5cd
@@ -218,12 +219,20 @@ function cloister(m: Masonry, p: Plot, i: number) {
   const { x, z, yaw, height } = p
   const w = p.halfX - .25, d = p.halfZ - .28, top = height - 2.45
   m.frame(x, 0, z, yaw)
-  m.box(0, top * .5, -.28, 2 * w, top, 2 * d - .56, marble)
+  const key='cloister'+i
+  m.bind(key+'-base')
   m.box(0, .236, 0, 2 * w + .42, .472, 2 * d + .26, shade)
-  m.box(0, 3.172, 0, 2 * w + .43, .544, 2 * d + .42, marble)
-  m.box(0, 3.495, 0, 2 * w + .47, .1, 2 * d + .455, gold)
+  m.bind(key+'-roof')
   m.box(0, top, 0, 2 * w + .42, .38, 2 * d + .42, marble)
   m.box(0, top + .22, 0, 2 * w + .5, .09, 2 * d + .46, gold)
+  // Split the courses at each corner, leaving a real opening when
+  // one side collapses.
+  const course=(face:number,a:number,b:number)=>{
+    m.bind(key+'-'+face)
+    m.box(0,3.172,b,2*a+.43,.544,.42,marble)
+    m.box(0,3.495,b,2*a+.47,.1,.455,gold)
+  }
+  course(0,w,d)
   const bays = w >= 4 ? 5 : 4, pitch = 2 * w / bays
   m.panel(0, .39, d - .54, 2 * w, top - .47, 0xb6bfd8, undefined, rim)
   m.panel(0, 3.44, d, 2 * w, top - 3.52, shade, undefined, snow)
@@ -241,6 +250,7 @@ function cloister(m: Masonry, p: Plot, i: number) {
   for (let j = 1; j < 4; j++) {
     m.frame(x, 0, z, yaw + j * tau / 4)
     const a = j === 2 ? w : d, b = j === 2 ? d : w, n = j === 2 ? 4 : 2
+    course(j,a,b)
     m.panel(0, .44, b + .004, a * 2, top - .47, shade, undefined, marble)
     for (const s of sides) m.box(a * s, top * .5, b, .228, top, .22, snow)
     for (let k = 0; k < n; k++) {
@@ -250,6 +260,7 @@ function cloister(m: Masonry, p: Plot, i: number) {
     }
   }
   m.frame(x, 0, z, yaw)
+  m.bind(key+'-roof')
   dome(m, 0, 0, top + .32, d * .93, 1.36, i % 3 === 2 ? 0x91c4d6 : 0xe0f1ff)
   for (const s of sides) {
     const u = (w + d) * s * .5
@@ -287,10 +298,15 @@ function fountain(m: Masonry, p: Plot) {
 function garden(m: Masonry, p: Plot, i: number) {
   m.frame(p.x, 0, p.z)
   const h = p.height, rand = dice(i + 4329)
+  const key='cypress'+i
+  m.bind(key+'-bed')
   turn(m, 0, 0, 10, 0, .77, [[.16, .704, shade], [.39, .78, marble], [.45, .79, gold], [.45, .18, shade]])
+  m.bind(key)
   blossoms(m, 0, .426, 0, .78, 0x569672, i % 3 ? 0xfffdf5 : 0xff96a1, 54 + i)
-  turn(m, 0, 0, 8, .4, .175, [
-    [1.03, .15, 0x825547], [h * .37, .54, 0x1e534e], [h * .58, .53, 0x28715c],
+  turn(m, 0, 0, 8, .4, .175, [[1.03, .15, 0x825547]])
+  m.bind(key+'-leaves')
+  turn(m, 0, 0, 8, 1.03, .15, [
+    [h * .37, .54, 0x1e534e], [h * .58, .53, 0x28715c],
     [h * .82, .38, 0x257569, 0x509d75], [h, .008, 0x35916d, 0xafcc87],
   ])
   const n = m.low ? 19 : 43
@@ -340,13 +356,23 @@ function city(m: Masonry) {
 }
 
 export const sanctum: RegionModel = {
-  obstacles: [nave, ...bells, ...galleries, ...bowls, ...cypresses, ...standards],
+  obstacles: [nave, ...bells, ...galleries.map(living), ...bowls, ...cypresses.map(living), ...standards],
+  outdoors:{radius:23,members:[
+    ...cypresses.flatMap((p,i)=>planterTree('cypress'+i,p,.45,1.03,.18,.59)),
+    ...galleries.flatMap((p,i)=>[
+      member('cloister'+i+'-base','masonry',{...p,height:.472}),
+      ...walls('cloister'+i,{...p,height:p.height-.472},p.halfX-.25,p.halfZ-.28,p.height-2.922,.472)
+        .map(s=>({...s,kind:'masonry' as const})),
+    ]),
+  ]},
   build(m) {
     cathedral(m)
     bells.forEach(p => belfry(m, p))
     galleries.forEach((p, i) => cloister(m, p, i))
+    m.bind()
     basins.forEach(p => fountain(m, p))
     cypresses.forEach((p, i) => garden(m, p, i))
+    m.bind()
     standards.forEach((p, i) => standard(m, p, i))
     city(m)
     m.frame()

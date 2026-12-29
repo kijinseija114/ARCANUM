@@ -1,7 +1,8 @@
 import { exposureAt } from './exposure'
+import { contactAt, type Contact } from './contact'
 import { commonsHeight } from './commons'
 import { deliverTouch, touchSpell, type TouchBook, type TouchCast, type TouchIntent, type Delivery } from './touchSpells'
-import { vec3, type Color, type EntityHandle, type SceneBody, type Vec3, type VirtualMachine, type WorldFrame } from '../contracts'
+import { vec3, soilOffset, type Color, type EntityHandle, type SceneBody, type Vec3, type VirtualMachine, type WorldFrame } from '../contracts'
 import { createVM } from '../vm'
 import type { FieldWorld } from '../world/field'
 import { ICE_FRICTION, iceSupport } from '../world/frost'
@@ -32,6 +33,7 @@ export interface Presentation {
 export interface Aim {
   point: Vec3
   propId?: number
+  contact?: Contact
   touch?: TouchCast
 }
 
@@ -109,6 +111,9 @@ export class Expedition {
   private laid: InscribedSpell[] = []
   private ignition = false
   readonly commons:boolean
+  private wading=false
+  private stepIn?:{tick:number;point:Vec3}
+  get waterEntry(){return this.journey.crossing?.waterEntry ?? this.stepIn}
 
   constructor(readonly world: FieldWorld, chapter: number, readonly book: readonly Inscription[],
     private view: Presentation, slot?: number, loadout: Loadout = defaultLoadout,
@@ -134,6 +139,7 @@ export class Expedition {
         const { drift, moveX, moveZ } = this.actor
         return drift ? vec3(drift.gaitX + drift.x, drift.y, drift.gaitZ + drift.z) : vec3(moveX, 0, moveZ)
       },
+      waterImpulse:j=>pushTraveller(this.actor,j,character.massKg),
       impulse: impulse => {
         pushTraveller(this.actor, impulse, character.massKg)
         this.netImpulse.x += impulse.x
@@ -142,7 +148,7 @@ export class Expedition {
       },
       feet: () => this.actor.position,
       footfall:()=>({yaw:this.actor.yaw,impactSpeed:this.actor.landingSpeed}),
-      hurt: (direct, blast) => this.character.hurtMagic(direct, blast),
+      hurt: (direct, blast, source) => this.character.impact(direct, blast, source),
     })
     if (continuing) this.recharge = continuing.recharge
     this.slot = slot !== undefined && book[slot]?.program ? slot : this.journey.chapter.slot
@@ -153,13 +159,35 @@ export class Expedition {
   }
 
   get frame() { return this.world.frame }
+  // Keep a single obstacle set until a door, support, pose or the bed
+  // actually changes. Ice height and traction still use the current step.
+  private geometry?:Pick<WorldFrame,'panels'|'outdoors'>&{area:Terrain}
+  private obstacles(frame:WorldFrame){
+    const p=this.geometry,a=frame.outdoors,earth=a?.earth
+    const panels=frame.panels??[]
+    if(p&&p.outdoors?.earth===earth&&panels.length===(p.panels?.length??0)&&
+      panels.every((w,i)=>{
+        const v=p.panels![i]
+        return w.open===v.open&&w.broken===v.broken&&w.hidden===v.hidden
+      })&&a?.members.length===p.outdoors?.members.length&&(!a||a.members.every((m,i)=>{
+        const v=p.outdoors!.members[i]
+        return m===v||!m.detached&&!v.detached
+      })))return p.area
+    const base=earth?.movedKg?{...this.originalArea,
+      height:(x:number,z:number)=>this.originalArea.height(x,z)+soilOffset(earth,x,z)}:this.originalArea
+    // Step over low curbs, keep the hardware of elevated stands solid.
+    const solid=frame.basins?.length?panels.filter(w=>w.center.y+w.half.y-base.height(w.center.x,w.center.z)>.22):panels
+    const area=panelTerrain(base,solid,a?.members)
+    this.geometry={area,panels:frame.panels,outdoors:a}
+    return area
+  }
   private updatePanels(frame: WorldFrame) {
     const baths=frame.basins
     if (!baths?.length) {
-      if ((this.journey.airplay || this.journey.smoke) && frame.panels) this.area = panelTerrain(this.originalArea, frame.panels)
+      if(frame.outdoors||((this.journey.airplay||this.journey.smoke)&&frame.panels))this.area=this.obstacles(frame)
       return
     }
-    const base=this.originalArea
+    const base=this.obstacles(frame)
     const walkable=(x:number,z:number)=>{
       let floor=base.height(x,z)
       for (const b of baths) {
@@ -168,13 +196,10 @@ export class Expedition {
       }
       return floor
     }
-    // A low curb can be stepped over. The hardware of the elevated
-    // test stand and tall tank sides remain solid.
-    const panels=(frame.panels??[]).filter(w=>w.center.y+w.half.y-base.height(w.center.x,w.center.z)>.22)
     // Match the contact pair used by Rapier (ice and a standard sole).
     const traction=this.journey.chapter.id==='free' ? (x:number,z:number)=>
       walkable(x,z)>base.height(x,z)+1e-5 ? (ICE_FRICTION+.5)/2 : undefined : undefined
-    this.area={...panelTerrain(base,panels),height:walkable,traction}
+    this.area={...base,height:walkable,traction}
     const {x,y,z}=this.actor.position
     if (y>walkable(x,z)+.025 && !this.actor.drift) pushTraveller(this.actor,vec3(0,0,0),1)
   }
@@ -299,11 +324,30 @@ export class Expedition {
     }
   }
 
+  get allowsHand() {
+    return this.journey.chapter.id==='free' || !!this.journey.crossing || !!this.journey.bridge
+  }
+
+  private get touchBudget() {
+    return Math.min(this.stats.castLimit,Math.floor(this.available*100/this.stats.manaRate))
+  }
+
+  touchUnderfunded(book:TouchBook,input:TouchIntent) {
+    const chosen=touchSpell(book,this.frame,input,this.touchBudget)
+    return !!chosen && chosen.spell.mana>this.touchBudget
+  }
+
+  previewCooling(book:TouchBook,input:TouchIntent) {
+    const chosen=touchSpell(book,this.frame,input,this.touchBudget)
+    if(chosen?.touch.action!=='Cool'||chosen.spell.mana>this.touchBudget)return
+    const target=contactAt(this.frame,input.ref)?.prop
+    if(target)return this.world.previewCooling?.(target.handle,chosen.touch.amount)
+  }
+
   touch(book:TouchBook,input:TouchIntent) {
-    if(this.journey.chapter.id!=='free') return false
-    const budget=Math.min(this.stats.castLimit,Math.floor(this.available*100/this.stats.manaRate))
+    if(!this.allowsHand) return false
     this.deflected=undefined
-    const chosen=touchSpell(book,this.frame,input,budget)
+    const chosen=touchSpell(book,this.frame,input,this.touchBudget)
     if(!chosen) return false
     if(chosen.touch.action==='Swing' && this.world.canSwing?.(chosen.point)===false) {
       this.miss(chosen.point)
@@ -320,7 +364,7 @@ export class Expedition {
       return false
     }
     const error = this.castError(ground, at.point, spell)
-    if (error) { this.inform(error); return false }
+    if (error) { if(!at.touch) this.inform(error); return false }
     if (this.gesture) {
       if (!this.queued && (ground !== this.gesture.ground || horizontal(at.point, this.gesture.at.point) > 1 ||
         this.gesture.age / this.gesture.duration > .67)) {
@@ -328,17 +372,17 @@ export class Expedition {
         if(!at.touch) this.inform('下一式 · ' + spell.title, .65)
         return true
       }
-      this.inform('正在施法，请稍候。', .46)
+      if(!at.touch) this.inform('正在施法，请稍候。', .46)
       return false
     }
     const occupied = this.casts.filter(c => c.ground === ground).length + (ground ? this.laid.length : 0)
     if (occupied >= MAX_PER_MODE) {
-      this.inform(ground ? '已有三座法阵。等一座消散，或按 X 解除全部。' : '三道杖术都在运行，请稍候。')
+      if(!at.touch) this.inform(ground ? '已有三座法阵。等一座消散，或按 X 解除全部。' : '三道杖术都在运行，请稍候。')
       return false
     }
     const needed = charge(spell.mana, this.stats.manaRate)
     if (this.available < needed) {
-      this.inform('可用法力还差 ' + numberText(needed - this.available) + ' MP，稍等法力恢复。')
+      if(!at.touch) this.inform('可用法力还差 ' + numberText(needed - this.available) + ' MP，稍等法力恢复。')
       return false
     }
     this.notice = undefined
@@ -355,10 +399,14 @@ export class Expedition {
   }
 
   private release(g: Gesture, tip: Vec3) {
-    const p = g.at.point
+    // Keep the contact local to its moving support during the wind-up.
+    // Once the VM starts, cast_aim() is a fixed release coordinate.
+    const hit = g.at.contact && contactAt(this.frame, g.at.contact)
+    if (g.at.contact && !hit) return this.miss(g.at.point)
+    const p = hit?.point ?? g.at.point
     if(g.at.touch) {
       const delivery=deliverTouch(this.frame,g.at.touch,this.actor.position,tip,this.stats.reach,this.area,
-        (from,to)=>this.world.canTouch?.(from,to)??true)
+        (from,to,member)=>this.world.canTouch?.(from,to,false,member)??true)
       if(!delivery || this.castError(false,delivery.aim,g.spell) ||
         g.at.touch.action==='Swing' && this.world.canSwing?.(delivery.aim)===false ||
         g.at.touch.ref.kind==='panel' && this.world.canTouch && !this.world.canTouch(tip,delivery.aim,true)) return this.miss(p)
@@ -436,7 +484,14 @@ export class Expedition {
   step(input: WalkInput = still, yaw = 0) {
     if (this.notice && this.tick >= this.notice.until) this.notice = undefined
     const g = this.gesture
-    const impact = this.character.move(this.actor, input, yaw, g?.at.point, this.frame.bodies, this.area)
+    const feet=this.actor.position
+    const patch=this.frame.outdoors?.runoff.find(c=>Math.floor(feet.x)===Math.floor(c.x)&&Math.floor(feet.z)===Math.floor(c.z))
+    const wet=patch?patch.depthM-Math.max(0,feet.y-patch.ground):0
+    // Reduced normal force limits traction before the next current
+    // impulse. No horizontal auto-motion is added to the walk input.
+    const footing=wet>.03?{...this.area,traction:(x:number,z:number)=>
+      Math.min(this.area.traction?.(x,z)??.53,.48*Math.max(.04,1-wet/1.61))}:this.area
+    const impact = this.character.move(this.actor, input, yaw, g?.at.point, this.frame.bodies, footing)
     if (impact) this.inform('疾跑碰撞 · 生命 −' + impact, 2, true)
     if (g) g.age++
     const tip = this.updatePose(STEP)
@@ -471,6 +526,16 @@ export class Expedition {
     }
     const frame = this.world.step()
     this.updatePanels(frame)
+    if(this.commons||frame.outdoors) {
+      // Use the volume displaced by the legs. A floating box, melting
+      // shelf, or a wave passing beneath sound ice cannot count as a step.
+      const wet=frame.basins?.find(b=>(b.wadedM3??0)>.00016)
+      const {x,y,z}=this.actor.position
+      const sheet=frame.outdoors?.runoff.find(c=>c.depthM>.055&&Math.floor(x)===Math.floor(c.x)&&Math.floor(z)===Math.floor(c.z))
+      const level=wet?.meanLevel??(sheet&&sheet.ground+sheet.depthM>y+.055?sheet.ground+sheet.depthM:undefined)
+      if(level!==undefined&&!this.wading)this.stepIn={tick:frame.tick,point:vec3(x,level,z)}
+      this.wading=level!==undefined
+    }
     if(this.journey.chapter.id==='free') {
       this.exposure=exposureAt(frame,this.actor.position,(a,b)=>this.world.canTouch?.(a,b)??true)
       this.character.expose(this.exposure)
@@ -495,7 +560,7 @@ export class Expedition {
     }
     const hit = this.character.magicHit
     if (hit) {
-      const cause = hit.direct ? hit.blast ? '直击与爆炸' : '魔法直击' : '范围爆炸'
+      const cause = hit.debris ? '被落物砸中' : hit.direct ? hit.blast ? '直击与爆炸' : '魔法直击' : '范围爆炸'
       this.inform(cause + ' · 生命 −' + hit.loss + (hit.blocked ? ' · 防御减免 ' + hit.blocked : ''), 2, true)
     }
     if (this.recharge > 0) this.recharge--
