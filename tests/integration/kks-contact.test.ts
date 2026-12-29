@@ -1,5 +1,6 @@
 import * as T from 'three'
 import { describe, expect, it } from 'vitest'
+import { kksDynamics } from '../../src/field/avatar/kksDynamics'
 import { ContactSurface, hairContact, relaxPleats, separateEdges } from '../../src/field/avatar/kksContact'
 
 describe('角色软接触', () => {
@@ -87,6 +88,27 @@ describe('角色软接触', () => {
     expect(depth()).toBeCloseTo(-.08, 6)
     shoulder.position.x = 0
     expect(depth()).toBeCloseTo(pushed, 7)
+
+    model.userData.kksCharacter = 'elaina'
+    const pos = hair.geometry.getAttribute('position') as T.BufferAttribute
+    pos.setZ(0, -.08)
+    const dynamics = kksDynamics(model, lock, shoulder)
+    const version = pos.version
+    // Intermediate poses still move the shoulder. Write the current hair
+    // mesh exactly once when the renderer eventually draws.
+    shoulder.position.x = .45
+    for (let i = 0; i < 3; i++) dynamics(i/60, true)
+    shoulder.position.x = 0
+    dynamics(3/60, true)
+    expect(pos.version).toBe(version)
+    expect(pos.getZ(0)).toBeCloseTo(-.08, 6)
+    dynamics.present()
+    dynamics.present()
+    expect(pos.version).toBe(version + 1)
+    expect(pos.getZ(0)).toBeCloseTo(pushed, 7)
+    shoulder.position.x = .45
+    dynamics(4/60)
+    expect(pos.getZ(0)).toBeCloseTo(-.08, 6)
   })
 
   const equipment = ['VillageCuirass','VillageGorget','AstralYoke','AstralBelt','AstralCuffL','AstralCuffR']

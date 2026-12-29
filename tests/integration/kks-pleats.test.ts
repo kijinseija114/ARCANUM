@@ -183,6 +183,11 @@ describe('裙褶三角面接触', () => {
     expect(step().layer).toBe(0)
     matrices[1].identity()
     expect(Array.from({length:4},() => step().layer)).toContain(1)
+    // A slow display still owes all four strips the final pose.
+    matrices[1].makeTranslation(0,0,.025)
+    expect(step(4).layer).toBe(0)
+    matrices[1].identity()
+    expect(step(4).layer).toBe(1)
     matrices[1].makeTranslation(0,0,.2)
     expect(step().layer).toBe(0)
     matrices[1].identity()

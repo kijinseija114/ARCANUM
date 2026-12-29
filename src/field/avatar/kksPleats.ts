@@ -451,15 +451,20 @@ function hierarchy(s: Surface) {
   const n = faces.length
   const box = new Float64Array(12*n)
   const left = new Uint32Array(n), right = new Uint32Array(n)
+  const lo = new Uint32Array(2*n), hi = new Uint32Array(2*n)
   let nodes = 0
   function split(first: number, end: number): number {
-    if (end-first <= 1) return n+first
-    const j = ++nodes, mid = (first+end) >> 1
+    const leaf = end-first <= 1
+    const j = leaf ? n+first : ++nodes
+    lo[j] = first
+    hi[j] = end-1
+    if (leaf) return j
+    const mid = (first+end) >> 1
     left[j] = split(first,mid)
     right[j] = split(mid,end)
     return j
   }
-  split(0,n)
+  if (n) split(0,n)
   function update() {
     for (let i = 0; i < n; i++) {
       const f = faces[i], j = 6*(i+n), a = p[f.a], b = p[f.b], c = p[f.c]
@@ -478,7 +483,7 @@ function hierarchy(s: Surface) {
       }
     }
   }
-  return { p, faces, n, left, right, box, update }
+  return { p, faces, n, left, right, lo, hi, box, update }
 }
 
 type Hierarchy = ReturnType<typeof hierarchy>
@@ -603,7 +608,9 @@ function candidates(s: Hierarchy, t: Hierarchy, local?: Set<number>[]) {
       visit(s.right[i], s.right[i])
       return
     }
-    if (self && i >= s.n && j >= t.n && i >= j) return
+    // The four strips all search the whole tree. Each self pair belongs
+    // to the strip of its smaller face id. Cull reverse subtrees early.
+    if (self && s.lo[i] >= s.hi[j]) return
     const h = 6*i, k = 6*j
     if (a[h] > b[k+1]+margin || b[k] > a[h+1]+margin || a[h+2] > b[k+3]+margin ||
         b[k+2] > a[h+3]+margin || a[h+4] > b[k+5]+margin || b[k+4] > a[h+5]+margin) return
@@ -626,12 +633,15 @@ function candidates(s: Hierarchy, t: Hierarchy, local?: Set<number>[]) {
     if (local?.[i-s.n].has(j-t.n)) return
     if (separateFaces(p[f.a],p[f.b],p[f.c],q[g.a],q[g.b],q[g.c],!self,margin)) pairs.push(i-s.n, j-t.n)
   }
-  return (reset: boolean) => {
+  return (reset: boolean, ticks: number) => {
     if (!s.n || !t.n) return 0
     let hits = 0
     for (let k = 0; k < batches.length; k++) {
       pairs = batches[k].pairs
-      if (k === cursor || cursor < 0 || reset) {
+      // Catch up every due strip in the current pose, including after
+      // several simulation steps without a draw. Never age a cache entry
+      // more than four ticks or carry a stale pair across a large jump.
+      if (cursor < 0 || reset || (k-cursor+batches.length)%batches.length < ticks) {
         pairs.length = 0
         visit(batches[k].root,1)
       }
@@ -640,7 +650,7 @@ function candidates(s: Hierarchy, t: Hierarchy, local?: Set<number>[]) {
         if (separateFaces(p[f.a],p[f.b],p[f.c],q[g.a],q[g.b],q[g.c],!self)) hits++
       }
     }
-    cursor = (cursor+1) % batches.length
+    cursor = (cursor+ticks) % batches.length
     return hits
   }
 }
@@ -649,6 +659,20 @@ function driver(g: T.BufferGeometry, palette: T.Matrix4[], obstacle: boolean) {
   const s = surface(g, obstacle), { p, ids } = s
   const joints = g.getAttribute('skinIndex'), weights = g.getAttribute('skinWeight')
   const rest = p.map(v => v.clone()), original = p.map(v => v.clone())
+  // Skin weights are fixed when the garment is fitted. Cache only nonzero
+  // influences, preserving their summation order and live palette indices.
+  const offsets = new Uint32Array(p.length + 1), bones = new Uint32Array(p.length * 4)
+  const masks = new Float64Array(p.length * 4)
+  let count = 0
+  for (let i = 0; i < p.length; i++) {
+    for (let j = 0; j < 4; j++) {
+      const w = weights.getComponent(ids[i][0], j)
+      if (!w) continue
+      bones[count] = joints.getComponent(ids[i][0], j)
+      masks[count++] = w
+    }
+    offsets[i+1] = count
+  }
   const blend = p.map(() => new T.Matrix3())
   const delta = new T.Vector3(), inv = new T.Matrix3()
   if (!obstacle && s.attr instanceof T.BufferAttribute) s.attr.setUsage(T.DynamicDrawUsage)
@@ -658,12 +682,9 @@ function driver(g: T.BufferGeometry, palette: T.Matrix4[], obstacle: boolean) {
     update() {
       let reset = false
       for (let i = 0; i < p.length; i++) {
-        const id = ids[i][0]
         let a=0,b=0,c=0,d=0,e=0,f=0,h=0,l=0,m=0,tx=0,ty=0,tz=0
-        for (let j = 0; j < 4; j++) {
-          const w = weights.getComponent(id, j)
-          if (!w) continue
-          const n = palette[joints.getComponent(id, j)].elements
+        for (let j = offsets[i]; j < offsets[i+1]; j++) {
+          const n = palette[bones[j]].elements, w = masks[j]
           a += w*n[0]; b += w*n[4]; c += w*n[8]; tx += w*n[12]
           d += w*n[1]; e += w*n[5]; f += w*n[9]; ty += w*n[13]
           h += w*n[2]; l += w*n[6]; m += w*n[10]; tz += w*n[14]
@@ -701,14 +722,14 @@ export function pleatContact(skirt: T.BufferGeometry, layers: T.BufferGeometry[]
   const seams = moving.creases!
   const folds = candidates(moving.tree, moving.tree, seams.local)
   const pairs = fixed.map(other => candidates(moving.tree, other.tree))
-  return () => {
+  return (ticks = 1) => {
     const reset = moving.update()
-    const self = folds(reset) + seams.solve()
+    const self = folds(reset,ticks) + seams.solve()
     let layer = 0
     if (self) moving.tree.update()
     for (let i = 0; i < fixed.length; i++) {
       const jump = fixed[i].update()
-      layer += pairs[i](reset || jump)
+      layer += pairs[i](reset || jump,ticks)
     }
     moving.commit()
     return { self, layer }

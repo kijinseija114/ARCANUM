@@ -239,8 +239,16 @@ export function kksDynamics(model: T.Group, head: T.Object3D, hips: T.Object3D, 
   const contact = model.userData.kksCharacter === 'elaina' ? hairContact(model) : undefined
   const frame = new T.Quaternion(), inverse = rotation(head).invert()
   const last = new T.Vector3(), here = new T.Vector3()
-  let previous: number | undefined
-  return (time: number) => {
+  let previous: number | undefined, pending=0
+  // The bone simulation samples the torso on every fixed step. Neither
+  // the final hair vertices nor the pleat projection feed its next pose.
+  // When the renderer catches up, solve those two render meshes once.
+  function present(){
+    if(!pending)return
+    contact?.finish(pending)
+    pending=0
+  }
+  function advance(time: number, deferMesh=false){
     hips.getWorldPosition(here)
     const elapsed = time - (previous ?? time)
     const reset = previous === undefined || elapsed < 0 || elapsed > .1 || here.distanceToSquared(last) > .25
@@ -251,6 +259,8 @@ export function kksDynamics(model: T.Group, head: T.Object3D, hips: T.Object3D, 
     skirt?.(dt, reset)
     contact?.prepare()
     for (const lock of locks) lock?.(frame, dt, reset, contact)
-    contact?.finish()
+    pending++
+    if(!deferMesh)present()
   }
+  return Object.assign(advance,{present})
 }

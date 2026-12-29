@@ -105,7 +105,7 @@ export function createAvatar(scene: T.Scene, low: boolean, light?: Daylight, ren
     else tint.value.identity()
   }
 
-  function update(pose: MagePose) {
+  function update(pose: MagePose, deferMesh=false) {
     const { x, z, yaw, elapsed: t, cast, ritual } = pose
     const dt = clamp(pose.dt, 0, .1)
     root.position.set(x, pose.y ?? 0, z)
@@ -213,7 +213,7 @@ export function createAvatar(scene: T.Scene, low: boolean, light?: Daylight, ren
     glow.position.copy(g.bind[crystal]).applyMatrix4(g.pose[crystal])
     glow.quaternion.setFromRotationMatrix(g.pose[crystal])
     root.localToWorld(tip.copy(glow.position))
-    skin?.update(t, surface, cast)
+    skin?.update(t, surface, cast, deferMesh)
   }
 
   // The projected shadow reaches beyond the feet. Fit its half-metre grid
@@ -254,5 +254,5 @@ export function createAvatar(scene: T.Scene, low: boolean, light?: Daylight, ren
   }, (canvas, draft, view, yaw) => {
     if (renderer) skin?.preview(renderer, canvas, draft, view, yaw)
   }, fabric => skin?.recolour(fabric), style => skin?.wear(style))
-  return { update, tip, equip, fitShadow, dispose, setVisible(visible: boolean) { root.visible = visible } }
+  return { update, present:()=>skin?.present(), tip, equip, fitShadow, dispose, setVisible(visible: boolean) { root.visible = visible } }
 }

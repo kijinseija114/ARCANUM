@@ -283,7 +283,6 @@ export function hairContact(model: T.Group) {
   return {
     prepare() {
       pose()
-      pleats?.()
       surface.clear()
       for (const layer of layers) layer(surface)
       for (const { gear, samples } of gearParts) {
@@ -308,7 +307,9 @@ export function hairContact(model: T.Group) {
         dir.addScaledVector(normal, -z).setLength(Math.sqrt(length*length - target*target)).addScaledVector(normal, target)
       }
     },
-    finish() {
+    finish(ticks=1) {
+      // Still use the palette captured before the locks were constrained.
+      pleats?.(ticks)
       pose()
       for (const layer of hair) layer(surface)
     },

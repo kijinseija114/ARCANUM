@@ -310,7 +310,7 @@ export function fitKks(model: T.Group, root: T.Group, driver: Driver, layers: T.
     if (blink.length) for (const eye of eyes) eye.visible = blinkWeight < .93
     for (const set of expressions) set(focus * .62)
   }
-  function update(elapsed = 0, surface: Height = flat, cast = -1) {
+  function update(elapsed = 0, surface: Height = flat, cast = -1, deferMesh=false) {
     root.getWorldQuaternion(yaw)
     model.position.copy(joint[hips].position)
     model.position.y -= .973
@@ -332,7 +332,7 @@ export function fitKks(model: T.Group, root: T.Group, driver: Driver, layers: T.
       }
     }
     setExpression(portrait?.gaze.value.w ?? blinkWeight(elapsed), portrait?.gaze.value.z ?? 0)
-    dynamics(elapsed)
+    dynamics(elapsed,deferMesh)
     shadows?.invalidate()
   }
   update()
@@ -343,6 +343,7 @@ export function fitKks(model: T.Group, root: T.Group, driver: Driver, layers: T.
   // Reuse a single offscreen target while orbiting this rig in the sheet.
   let sheet: { target: T.WebGLRenderTarget; pixels: Uint8Array; image: ImageData } | undefined
   function preview(renderer: T.WebGLRenderer, canvas: HTMLCanvasElement, draft: Loadout, view: Preview, angle = 0) {
+    dynamics.present()
     const ctx = canvas.getContext('2d')
     if (!ctx || renderer.getContext().isContextLost()) return
     const { width, height } = canvas
@@ -406,7 +407,7 @@ export function fitKks(model: T.Group, root: T.Group, driver: Driver, layers: T.
       renderer.setClearColor(colour, alpha)
     }
   }
-  return { update, preview, equip, recolour, wear, dispose() { sheet?.target.dispose(); release(model, layers) } }
+  return { update, present:dynamics.present, preview, equip, recolour, wear, dispose() { sheet?.target.dispose(); release(model, layers) } }
 }
 
 // Absolute simulation time makes double blinks deterministic on replay.
