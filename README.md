@@ -12,7 +12,13 @@ ARCANUM 的原创代码、文档和素材均采用 [MIT 许可证](LICENSE)。�
 - **Z** 或右键轮换引火、凝霜和御风。凝霜能沿水面划出冰路，御风能推开浮油、倾倒水壶、给打开的门窗送风。点门窗或水车就能操作它们。
 - **WASD** 移动，**Shift** 奔跑。冰薄的地方更透，裂纹随脚步加深。看见冰缝往脚边延伸，就要给自己留出刹停的距离。**H** 看操作，**F2** 隐藏界面。
 
-[自由漫游与手势](docs/COMMONS.md) · [九区地图](docs/WORLD.md) · [查看物理规则](docs/MAGIC_PHYSICS.md)
+从村里向南走到**金穗原**。对准渠边麦穗按住引火，换御风长划改变风向。对着低岸蓄力出手，水就会从缺口流向田里。在松土上蓄满后短划可以定沟向。先看火头和地势，再决定把水引到哪里。
+
+向北去**风咏草原**，找西侧山塘下的石堤。用御风对准堤面，按住约一秒，原地松手。沿岸往南走，浑水会先从缺口下冲，再绕进村北的晾谷房。木箱也会顺流而下。留意哪根柱子先露出底端。换到东边的林缘，引燃干草，面向村庄长划送风，看看火星能否赶在雨前落到对岸的草木上。两处都可以沿野地走回村里。
+
+试试先点燃堤下草丛里的木箱，再冲开缺口。看木箱入水后哪一面还在烧，水花往哪边飞，烟灰又落到哪一段浅滩。想守住下游，可把[拦烬](docs/examples/EmberBoom.arc)装进法阵，让它只在热物经过时逆推水流。
+
+[沿河追水和追火](docs/WATERSHED.md) · [麦田、风与水](docs/LANDSCAPE.md) · [自由漫游与手势](docs/COMMONS.md) · [九区地图](docs/WORLD.md) · [查看物理规则](docs/MAGIC_PHYSICS.md)
 
 ![星灯广场实机画面。观星师走上水渠，脚下的冰沿裂纹破开，右侧油膜在水面燃烧。](docs/images/first-thaw.png)
 
@@ -74,7 +80,7 @@ npm run dev -- --host 127.0.0.1
 
 [观看九区巡游](docs/images/world-tour.mp4) · [查看九区实景](docs/images/regions.jpg) · [查看地图和路线](docs/images/world-map.png)
 
-从草原的十字路口向东到[赤霄皇城](docs/CAPITAL.md)。按 **N** 查找宫殿、商铺和民居，选中屋顶或门牌后标记步行路线。走近门前的金印，按 **G** 或点击提示进出。城中共开放 39 处室内。
+从草原的十字路口向东到[赤霄皇城](docs/CAPITAL.md)。按 **N** 查找宫殿、商铺和民居，选中屋顶或门牌后标记步行路线。走近门前的金印，按 **G** 或点击提示进出。城中共开放 39 处室内。街坊的门窗可以从街上用御风轻点开合，沿窗前划动送风。看[烟气](docs/WATERSHED.md)是从门缝卷进去，还是从窗上沿冒出来。
 
 [观看皇城巡游](docs/images/capital-tour.mp4) · [皇城坊图](docs/images/capital-map.png) · [王宫与街景](docs/images/capital.jpg) · [六种民居陈设](docs/images/capital-homes.jpg)
 
@@ -158,6 +164,8 @@ npm run test:e2e
 生产构建生成 `dist/`。用 `npm run preview -- --host 127.0.0.1 --port 43177` 预览。请通过 HTTP 加载，以便浏览器运行模块和 Worker。
 
 如需离线验收，在 PowerShell 中设置 `$env:ARCANUM_OFFLINE='1'` 后执行 `npm.cmd run test:e2e`。该模式从本机构建目录读取资源，禁用扩展并阻断外域请求。运行 `node tools/measure-physics.mjs` 可以单独复测装配方案。
+
+要重现[山火、决堤和漂流木箱](docs/WATERSHED.md)，运行 `node tools/measure-watershed.mjs`。运行 `node tools/measure-open-world.mjs` 可跟随一只起火的木箱，从草原山塘走到星栖村，逐步核对六个地区和在途物质的收支，再看晾谷房的四根桩何时失去支撑。用 `node tools/stress-transport.mjs` 检查同一批水、烟、蒸汽和漂流物往返过界时的质量、动量和能量，检查方法见[全场能量收支](docs/ENERGY.md)。
 
 浏览器测试会为构建结果临时启动本机 43176 端口。Windows 上优先使用本机 Chrome。其他环境可先执行 `npx playwright install chromium`，或用环境变量 `ARCANUM_BROWSER` 指定已安装的 Playwright 浏览器通道。对正在运行的开发服务测试时，把 `ARCANUM_TEST_URL` 设为它的本机地址。每组测试使用独立浏览器上下文。
 
